@@ -368,36 +368,192 @@ const tauriAdapter: SpaceScanAdapter = {
   ),
 };
 
-export const spaceScanStore = createSpaceScanStore(tauriAdapter);
+/** One scan the page keeps: the quick scan, a disk, or a set of folders. */
+export interface ScanSessionView {
+  key: string;
+  request: ScanRequest;
+  snapshot: SpaceScanSnapshot;
+}
+
+export interface ScanSessionsView {
+  sessions: ScanSessionView[];
+  selected: string | null;
+}
+
+export interface ScanSessions {
+  getView(): ScanSessionsView;
+  /** What the page shows: the selected scan, or nothing yet. */
+  getSelected(): SpaceScanSnapshot;
+  subscribe(listener: () => void): () => void;
+  start(request: ScanRequest, options?: ScanStartOptions): Promise<ScanStartResult>;
+  select(key: string): void;
+  close(key: string): void;
+  cancel(key?: string): Promise<void>;
+  refresh(key?: string): Promise<void>;
+  anyActive(): boolean;
+  dispose(): void;
+}
+
+function normalizedTarget(target: string): string {
+  return target.trim().replaceAll("/", "\\").replace(/\\+$/, "").toLocaleLowerCase("en-US");
+}
+
+/** Scans of the same disks or folders are one session, whatever order the folders came in. */
+export function scanSessionKey(request: ScanRequest): string {
+  if (request.mode === "quick") return "quick";
+  return `${request.mode}:${request.targets.map(normalizedTarget).sort().join("|")}`;
+}
+
+/**
+ * Several scans side by side: each disk or folder set scans in its own session, the quick scan
+ * in another, and the page shows the one selected. Starting what is already scanning only
+ * selects it.
+ */
+export function createScanSessions(adapter: SpaceScanAdapter, limit = 8): ScanSessions {
+  type Entry = { key: string; request: ScanRequest; store: SpaceScanStore; unsubscribe: () => void };
+  const entries = new Map<string, Entry>();
+  const listeners = new Set<() => void>();
+  let selected: string | null = null;
+  let view: ScanSessionsView = { sessions: [], selected: null };
+  let selectedSnapshot: SpaceScanSnapshot = INITIAL_SNAPSHOT;
+
+  function rebuild() {
+    view = {
+      selected,
+      sessions: [...entries.values()].map((entry) => ({
+        key: entry.key,
+        request: cloneRequest(entry.request),
+        snapshot: entry.store.getSnapshot(),
+      })),
+    };
+    selectedSnapshot = (selected && entries.get(selected)?.store.getSnapshot()) || INITIAL_SNAPSHOT;
+    listeners.forEach((listener) => listener());
+  }
+
+  function drop(key: string) {
+    const entry = entries.get(key);
+    if (!entry) return;
+    entry.unsubscribe();
+    entry.store.dispose();
+    entries.delete(key);
+    if (selected === key) selected = [...entries.keys()].pop() ?? null;
+  }
+
+  /** Finished sessions beyond the limit go, oldest first; running ones stay. */
+  function trim() {
+    for (const entry of [...entries.values()]) {
+      if (entries.size <= limit) break;
+      if (entry.key !== selected && !scanSnapshotIsActive(entry.store.getSnapshot())) drop(entry.key);
+    }
+  }
+
+  const sessions: ScanSessions = {
+    getView: () => view,
+    getSelected: () => selectedSnapshot,
+    subscribe(listener) {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+
+    start(request, options = {}) {
+      const key = scanSessionKey(request);
+      let entry = entries.get(key);
+      if (entry) {
+        const current = entry.store.getSnapshot();
+        selected = key;
+        rebuild();
+        if (scanSnapshotIsActive(current) && current.taskId && current.request) {
+          return Promise.resolve({ taskId: current.taskId, request: cloneRequest(current.request), persistenceOwner: false });
+        }
+      } else {
+        const store = createSpaceScanStore(adapter);
+        entry = { key, request: cloneRequest(request), store, unsubscribe: store.subscribe(rebuild) };
+        entries.set(key, entry);
+        selected = key;
+        trim();
+        rebuild();
+      }
+      const started = entry;
+      started.request = cloneRequest(request);
+      return started.store.startScan(request, options).catch((cause: unknown) => {
+        // A scan that never started (UAC declined, bad target) leaves no tab behind.
+        if (!started.store.getSnapshot().taskId && entries.get(key) === started) {
+          drop(key);
+          rebuild();
+        }
+        throw cause;
+      });
+    },
+
+    select(key) {
+      if (!entries.has(key) || selected === key) return;
+      selected = key;
+      rebuild();
+    },
+
+    close(key) {
+      const entry = entries.get(key);
+      if (!entry || scanSnapshotIsActive(entry.store.getSnapshot())) return;
+      drop(key);
+      rebuild();
+    },
+
+    async cancel(key) {
+      const target = entries.get(key ?? selected ?? "");
+      await target?.store.cancelScan();
+    },
+
+    async refresh(key) {
+      const target = entries.get(key ?? selected ?? "");
+      await target?.store.refreshTask();
+    },
+
+    anyActive: () => [...entries.values()].some((entry) => scanSnapshotIsActive(entry.store.getSnapshot())),
+
+    dispose() {
+      [...entries.keys()].forEach(drop);
+      listeners.clear();
+    },
+  };
+  return sessions;
+}
+
+export const scanSessions = createScanSessions(tauriAdapter);
 
 export function useSpaceScan(): SpaceScanSnapshot {
-  return useSyncExternalStore(
-    spaceScanStore.subscribe,
-    spaceScanStore.getSnapshot,
-    spaceScanStore.getSnapshot,
-  );
+  return useSyncExternalStore(scanSessions.subscribe, scanSessions.getSelected, scanSessions.getSelected);
+}
+
+export function useScanSessions(): ScanSessionsView {
+  return useSyncExternalStore(scanSessions.subscribe, scanSessions.getView, scanSessions.getView);
 }
 
 export function startQuickScan(): Promise<ScanStartResult> {
-  return spaceScanStore.startQuickScan();
+  return scanSessions.start({ mode: "quick", targets: [] });
 }
 
 /** A quick scan for a page that sends the user to the cleanup list, unless a scan is already under way. */
 export function quickScanUnlessBusy(): Promise<ScanStartResult | null> {
-  const snapshot = spaceScanStore.getSnapshot();
-  const state = snapshot.progress?.state;
-  if (snapshot.pendingRequest || state === "queued" || state === "running" || state === "cancelling") return Promise.resolve(null);
-  return spaceScanStore.startQuickScan({ recent: true });
+  if (scanSessions.anyActive()) return Promise.resolve(null);
+  return scanSessions.start({ mode: "quick", targets: [] }, { recent: true });
 }
 
 export function startScan(request: ScanRequest, options?: ScanStartOptions): Promise<ScanStartResult> {
-  return spaceScanStore.startScan(request, options);
+  return scanSessions.start(request, options);
 }
 
 export function cancelScan(): Promise<void> {
-  return spaceScanStore.cancelScan();
+  return scanSessions.cancel();
 }
 
 export function refreshTask(): Promise<void> {
-  return spaceScanStore.refreshTask();
+  return scanSessions.refresh();
+}
+
+export function selectScanSession(key: string): void {
+  scanSessions.select(key);
+}
+
+export function closeScanSession(key: string): void {
+  scanSessions.close(key);
 }

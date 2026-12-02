@@ -16,7 +16,7 @@ export function pressure(volume: VolumeInfo): { used: number; ratio: number; cls
 }
 
 /** The disks on this machine, as the first thing the cleanup page shows. */
-export function DiskOverview({ onScan, disabled }: { onScan: (root: string) => void; disabled?: boolean }) {
+export function DiskOverview({ onScan, disabled, scanning }: { onScan: (root: string) => void; disabled?: boolean; scanning?: Set<string> }) {
   const { tr } = useI18n();
   const [volumes, setVolumes] = useState<VolumeInfo[] | null>(null);
 
@@ -54,13 +54,14 @@ export function DiskOverview({ onScan, disabled }: { onScan: (root: string) => v
   return <div className="disk-overview" aria-label={tr("本机磁盘")}>
     {volumes.map((volume) => {
       const { used, ratio, cls } = pressure(volume);
-      return <button type="button" key={volume.root} className="disk-card" disabled={disabled}
+      const busy = scanning?.has(volume.root.replace(/[\\/]+$/, "").toLowerCase()) ?? false;
+      return <button type="button" key={volume.root} className={"disk-card" + (busy ? " scanning" : "")} disabled={disabled}
         title={`${tr("分析")} ${volume.root}`} onClick={() => onScan(volume.root)}>
         <span className="disk-card-head">
           <i className="ti ti-device-desktop-analytics" />
           <b>{volume.root.replace(/\\$/, "")}</b>
           {volume.label && <em>{volume.label}</em>}
-          <span>{Math.round(ratio * 100)}%</span>
+          {busy ? <span className="disk-card-scan"><i className="ti ti-loader spin" />{tr("扫描中")}</span> : <span>{Math.round(ratio * 100)}%</span>}
         </span>
         <span className="disk-bar"><i className={cls} style={{ width: `${Math.min(100, ratio * 100)}%` }} /></span>
         <span className="disk-card-foot">

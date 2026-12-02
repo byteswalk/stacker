@@ -25,12 +25,16 @@ const TASK_RUNNING: &str = "扫描任务正在运行";
 const TASK_CANCELLING: &str = "扫描任务正在取消";
 const TASK_CANCELLED: &str = "扫描任务已取消";
 const TASK_RESULT_UNAVAILABLE: &str = "扫描结果不可用";
-const DEEP_TASK_LIMIT_REACHED: &str = "at most two deep scan tasks may run concurrently";
+/// Each disk scans in its own task, side by side; past this many the disks themselves are the
+/// bottleneck and memory holds an index per task.
+const MAX_ACTIVE_DEEP_TASKS: usize = 6;
+const DEEP_TASK_LIMIT_REACHED: &str = "at most six deep scan tasks may run concurrently";
 const DUPLICATE_DEEP_TASK: &str = "an active deep scan already has the same targets";
 const OVERLAPPING_TARGETS: &str = "deep scan targets must not overlap";
 const DIRECTORY_NODE_NOT_FOUND: &str = "directory node was not found";
-// Three deep indexes cover recent navigation; 32 lightweight records cover route recovery and retries.
-const MAX_RETAINED_DEEP_RESULTS: usize = 3;
+// One deep index per disk the page shows side by side; 32 lightweight records cover route
+// recovery and retries.
+const MAX_RETAINED_DEEP_RESULTS: usize = 6;
 const MAX_RETAINED_LIGHTWEIGHT_TASKS: usize = 32;
 const MAX_RETAINED_CLEANUP_PLANS: usize = 32;
 
@@ -403,7 +407,7 @@ impl SpaceTaskManager {
                 }) {
                     return Err(DUPLICATE_DEEP_TASK.into());
                 }
-                if active_deep.len() >= 2 {
+                if active_deep.len() >= MAX_ACTIVE_DEEP_TASKS {
                     return Err(DEEP_TASK_LIMIT_REACHED.into());
                 }
             }
@@ -1238,13 +1242,11 @@ mod tests {
     }
 
     #[test]
-    fn only_two_deep_tasks_may_be_active() {
+    fn deep_tasks_run_side_by_side_up_to_the_limit() {
         let manager = SpaceTaskManager::default();
-        let targets = [
-            tempfile::tempdir().unwrap(),
-            tempfile::tempdir().unwrap(),
-            tempfile::tempdir().unwrap(),
-        ];
+        let targets: Vec<_> = (0..=MAX_ACTIVE_DEEP_TASKS)
+            .map(|_| tempfile::tempdir().unwrap())
+            .collect();
         let start_blocking = |path: PathBuf| {
             manager.start_deep_for_test(vec![path], |_, token, _| {
                 while !token.is_cancelled() {
@@ -1253,16 +1255,20 @@ mod tests {
                 Err(ScanWalkError::Cancelled)
             })
         };
-        let first = start_blocking(targets[0].path().to_path_buf()).unwrap();
-        let second = start_blocking(targets[1].path().to_path_buf()).unwrap();
+        let started: Vec<_> = targets[..MAX_ACTIVE_DEEP_TASKS]
+            .iter()
+            .map(|target| start_blocking(target.path().to_path_buf()).unwrap())
+            .collect();
         assert_eq!(
-            start_blocking(targets[2].path().to_path_buf()).unwrap_err(),
+            start_blocking(targets[MAX_ACTIVE_DEEP_TASKS].path().to_path_buf()).unwrap_err(),
             DEEP_TASK_LIMIT_REACHED
         );
 
-        manager.cancel(&first).unwrap();
-        manager.cancel(&second).unwrap();
-        manager.wait_for_test(&first);
-        manager.wait_for_test(&second);
+        for task in &started {
+            manager.cancel(task).unwrap();
+        }
+        for task in &started {
+            manager.wait_for_test(task);
+        }
     }
 }

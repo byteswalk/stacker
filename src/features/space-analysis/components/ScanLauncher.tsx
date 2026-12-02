@@ -4,7 +4,7 @@ import { useI18n } from "../../../i18n";
 import { DiskOverview } from "./DiskOverview";
 import { invoke } from "../../../invoke";
 import { Modal, operationWasCancelled, useToast } from "../../../ui";
-import { scanSnapshotIsActive, startScan, useSpaceScan } from "../store";
+import { scanSnapshotIsActive, startScan, useScanSessions } from "../store";
 import {
   loadRememberedTargets,
   rememberStartedScan,
@@ -32,7 +32,11 @@ type SpaceAnalysisSettings = {
 export function ScanLauncher({ disabled = false }: { disabled?: boolean }) {
   const { tr } = useI18n();
   const toast = useToast();
-  const scan = useSpaceScan();
+  const { sessions } = useScanSessions();
+  // Disks being scanned now: their cards say so, and a click shows that scan.
+  const scanning = new Set(sessions
+    .filter((session) => session.request.mode !== "quick" && scanSnapshotIsActive(session.snapshot))
+    .flatMap((session) => session.request.targets.map((target) => target.replace(/[\\/]+$/, "").toLowerCase())));
   const [rememberTargets, setRememberTargets] = useState<boolean | null>(null);
   const [commonDirectories, setCommonDirectories] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
@@ -45,7 +49,8 @@ export function ScanLauncher({ disabled = false }: { disabled?: boolean }) {
     settings: rememberTargets,
     externallyDisabled: disabled,
     busy,
-    scanActive: scanSnapshotIsActive(scan),
+    // Scans run side by side, so one under way does not hold the others back.
+    scanActive: false,
   });
 
   useEffect(() => {
@@ -108,7 +113,7 @@ export function ScanLauncher({ disabled = false }: { disabled?: boolean }) {
       if (useElevation && message.toLowerCase().includes("cancel")) {
         toast(tr("已取消管理员授权，扫描未开始。"), "info");
       } else {
-        toast(tr("无法启动扫描，请重试。"), "err");
+        toast(tr(message.includes("at most") ? "最多同时扫描 6 个范围，请等其中一个完成或取消。" : "无法启动扫描，请重试。"), "err");
       }
     } finally {
       setBusy(false);
@@ -162,7 +167,7 @@ export function ScanLauncher({ disabled = false }: { disabled?: boolean }) {
             {tr("清理记录")}
           </button>
         </div>
-        <DiskOverview disabled={controlsDisabled} onScan={(root) => launch({ mode: "directories", targets: [root] })} />
+        <DiskOverview disabled={controlsDisabled} scanning={scanning} onScan={(root) => launch({ mode: "directories", targets: [root] })} />
         <LowSpaceAuto />
         {commonDirectories.length > 0 && (
           <div className="scan-common-directories" aria-label={tr("常用扫描目录")}>
