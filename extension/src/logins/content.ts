@@ -26,6 +26,12 @@ function button(doc: Document, label: string, primary = false): HTMLButtonElemen
   return el;
 }
 
+/** Stacker keeps fillable logins in the system's own store: the keychain on macOS, Credential Manager on Windows. */
+function isMac(): boolean {
+  const data = (navigator as Navigator & { userAgentData?: { platform?: string } }).userAgentData;
+  return /mac/i.test(data?.platform || navigator.platform || "");
+}
+
 /** The bar that asks whether to keep a login just submitted. */
 function showSaveBar(doc: Document, root: ShadowRoot, pending: { user: string; host: string }) {
   root.querySelector("[data-bar]")?.remove();
@@ -62,7 +68,9 @@ function showSaveBar(doc: Document, root: ShadowRoot, pending: { user: string; h
   }
   const note = doc.createElement("div");
   note.setAttribute("style", "color:#9aa2ad;font-size:11px;");
-  note.textContent = t("「允许填充」的登录会放进 Windows 凭据管理器，以后在这个网站点一下就能填。");
+  note.textContent = isMac()
+    ? t("「允许填充」的登录会放进系统钥匙串，以后在这个网站点一下就能填。")
+    : t("「允许填充」的登录会放进 Windows 凭据管理器，以后在这个网站点一下就能填。");
   bar.append(title, line, row, note);
   root.append(bar);
 }
@@ -70,12 +78,15 @@ function showSaveBar(doc: Document, root: ShadowRoot, pending: { user: string; h
 /** The short list under a login field: which account to fill. */
 function attachFill(doc: Document, root: ShadowRoot, logins: LoginChoice[]) {
   let list: HTMLDivElement | null = null;
-  const hide = () => { list?.remove(); list = null; };
+  let hideTimer: ReturnType<typeof setTimeout> | undefined;
+  const hide = () => { clearTimeout(hideTimer); list?.remove(); list = null; };
   const show = (field: HTMLInputElement, password: HTMLInputElement) => {
     hide();
     const rect = field.getBoundingClientRect();
     list = doc.createElement("div");
     list.setAttribute("style", PANEL + `left:${Math.max(rect.left, 6)}px;top:${rect.bottom + 4}px;min-width:${Math.max(rect.width, 220)}px;padding:6px;`);
+    // Pressing anywhere on the list keeps focus in the field, so the list stays until the click lands.
+    list.addEventListener("mousedown", (e) => e.preventDefault());
     const head = doc.createElement("div");
     head.setAttribute("style", "color:#9aa2ad;font-size:11px;padding:2px 6px 6px;");
     head.textContent = t("用 Stacker 填入");
@@ -103,7 +114,8 @@ function attachFill(doc: Document, root: ShadowRoot, logins: LoginChoice[]) {
     if (!password || (field !== password && userFieldFor(password) !== field)) return;
     show(field, password);
   });
-  doc.addEventListener("focusout", () => setTimeout(hide, 150));
+  // Moving from the account field to the password one shows the list again; that cancels this hide.
+  doc.addEventListener("focusout", () => { clearTimeout(hideTimer); hideTimer = setTimeout(hide, 150); });
   doc.addEventListener("scroll", hide, true);
 }
 

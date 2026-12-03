@@ -454,12 +454,14 @@ export default function Node() {
               <i className="ti ti-shield-half" /> {busy ? "应用中…" : defaultScope === "system" ? "应用（将触发 UAC 提权）" : "应用"}</button>
           </>}>
           <div className="field"><label>作用范围</label>
-            <div className={"opt" + (defaultScope === "user" ? " sel" : "")} onClick={() => setDefaultScope("user")}><span className="rd" />
+            <div className="opts" role="radiogroup" aria-label="作用范围">
+            <button type="button" role="radio" aria-checked={defaultScope === "user"} className={"opt" + (defaultScope === "user" ? " sel" : "")} onClick={() => setDefaultScope("user")}><span className="rd" />
               <div><div className="ot">仅当前用户 <span className="bd n" style={{ fontSize: 10 }}>免管理员</span></div>
-                <div className="od">写当前用户 PATH。适合个人开发环境和普通终端。</div></div></div>
-            <div className={"opt" + (defaultScope === "system" ? " sel" : "")} onClick={() => setDefaultScope("system")}><span className="rd" />
+                <div className="od">写当前用户 PATH。适合个人开发环境和普通终端。</div></div></button>
+            <button type="button" role="radio" aria-checked={defaultScope === "system"} className={"opt" + (defaultScope === "system" ? " sel" : "")} onClick={() => setDefaultScope("system")}><span className="rd" />
               <div><div className="ot"><i className="ti ti-shield-lock" style={{ color: "#f5a45a" }} /> 系统全局 <span className="bd w" style={{ fontSize: 10 }}>需管理员 · 需 UAC 提权</span></div>
-                <div className="od">写系统 PATH。系统级 Node 或其他程序覆盖当前用户 PATH 时使用。</div></div></div>
+                <div className="od">写系统 PATH。系统级 Node 或其他程序覆盖当前用户 PATH 时使用。</div></div></button>
+            </div>
           </div>
           <div className="banner gray" style={{ margin: 0 }}><i className="ti ti-history lead" /><div className="bt">改动前会自动备份 PATH，可在「历史」中还原。</div></div>
         </Modal>

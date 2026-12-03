@@ -94,21 +94,21 @@ export function VaultWorkspace({ onLocked }: { onLocked: () => void }) {
         <>
           {soon > 0 && <div className="callout vault-note"><i className="ti ti-calendar-exclamation" /><div>{soon} 项凭据将在 14 天内到期。</div></div>}
           <div className="vault-bar">
-            <input className="ip grow" placeholder="搜索标题、网站、账号、标签、备注" value={filter.query}
+            <input className="ip grow" aria-label="搜索条目" placeholder="搜索标题、网站、账号、标签、备注" value={filter.query}
               onChange={(e) => setFilter({ ...filter, query: e.target.value })}
               onKeyDown={(e) => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) void findWithAi(); }} />
             <button className="gh sm ai-btn" disabled={finding} title="把搜索框里的一句话交给 AI，换成右边这些筛选条件；只发送这句话和平台名，不含任何账号和密钥（Ctrl+Enter）"
               onClick={() => void findWithAi()}>
               <i className={"ti " + (finding ? "ti-loader spin" : "ti-sparkles")} /> AI 查找
             </button>
-            <select className="ip" value={filter.kind ?? ""} onChange={(e) => setFilter({ ...filter, kind: e.target.value as ListFilter["kind"] })}>
+            <select className="ip" aria-label="按类型筛选" value={filter.kind ?? ""} onChange={(e) => setFilter({ ...filter, kind: e.target.value as ListFilter["kind"] })}>
               <option value="">全部类型</option>
               {CATEGORY_ORDER.map((category: Category) => <option key={category} value={category}>{CATEGORY_LABELS[category]}</option>)}
             </select>
             {filter.platform && <button className="gh sm on" title="只看这个平台的条目，再次点击取消" onClick={() => setFilter({ ...filter, platform: "" })}>
               <span translate="no">{filter.platform}</span> <i className="ti ti-x" />
             </button>}
-            <select className="ip" style={{ width: 170 }} value={filter.windows ?? ""} onChange={(e) => setFilter({ ...filter, windows: e.target.value as ListFilter["windows"] })}>
+            <select className="ip" aria-label="按是否放进 Windows 凭据筛选" style={{ width: 170 }} value={filter.windows ?? ""} onChange={(e) => setFilter({ ...filter, windows: e.target.value as ListFilter["windows"] })}>
               <option value="">Windows 凭据：全部</option>
               <option value="on">已放进</option>
               <option value="off">未放进</option>

@@ -2508,12 +2508,20 @@ Object.assign(CURATED_EN, {
   "目标位置不能写入，或是网络位置（Windows 不能把目录联接指向网络盘）。": "The target cannot be written to, or is a network location (Windows cannot point a directory junction at a network drive).",
   "新版本不是用同一张证书签名的": "The new version is not signed with the same certificate",
   "这个值太长，放不进钥匙串": "This value is too long for the keychain",
+  "钥匙串条目名包含控制字符": "The keychain item name contains control characters",
+  "更新版本号格式不正确，{manual}": "The update's version number is not valid; {manual}",
   "写入钥匙串后读回的内容不一致": "What the keychain gave back after writing does not match",
   "暂时读不到钥匙串（可能没有解锁），请解锁登录钥匙串后重试": "The keychain cannot be read right now (it may be locked); unlock the login keychain and try again",
   "这个命令由 {manager} 管理，请用 {manager} 自己的命令卸载，Stacker 不动它的文件。": "This command is managed by {manager}; uninstall it with {manager}'s own commands. Stacker leaves its files alone.",
   "Node 版本管理器": "a Node version manager",
   "无法确认找到的就是 {}，Stacker 不替你卸载；请在访达里把它移到废纸篓。": "Stacker cannot confirm the app it found is {}, so it will not remove it; move it to the Trash in Finder yourself.",
   "这个浏览器还没有在这台 Mac 上运行过，先打开它一次再连接。": "This browser has not been run on this Mac yet; open it once, then connect.",
+  "放弃未保存的修改": "Discard unsaved changes",
+  "放弃修改": "Discard changes",
+  "这个条目有修改还没保存，关闭后这些修改会丢失。": "This entry has changes that are not saved yet; closing now loses them.",
+  "搜索条目": "Search entries",
+  "按类型筛选": "Filter by type",
+  "按是否放进 Windows 凭据筛选": "Filter by whether it is in Windows Credential Manager",
 });
 
 const EN = { ...GENERATED_EN, ...CURATED_EN };

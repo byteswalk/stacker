@@ -103,9 +103,16 @@ pub(crate) fn named(body: &Body) -> Vec<(Wanted, &str)> {
             }
             let mut target = format!("{PREFIX}{}:{}", part(&entry.title), part(&field.name));
             if !taken.insert(target.to_lowercase()) {
+                // Taken by another entry, or by another field of this one whose name cleans
+                // up the same: the entry's id first, then a number, until the name is free.
                 let short: String = entry.id.chars().take(6).collect();
-                target = format!("{target}#{short}");
-                taken.insert(target.to_lowercase());
+                let base = format!("{target}#{short}");
+                target = base.clone();
+                let mut n = 2;
+                while !taken.insert(target.to_lowercase()) {
+                    target = format!("{base}-{n}");
+                    n += 1;
+                }
             }
             out.push((
                 Wanted {
@@ -435,6 +442,29 @@ pub(crate) mod tests {
 
     fn names(store: &Memory) -> Vec<(String, String)> {
         store.0.lock().unwrap().clone().into_iter().collect()
+    }
+
+    #[test]
+    fn fields_whose_names_clean_up_the_same_never_share_a_credential() {
+        let body = Body {
+            entries: vec![entry(
+                "abcdef12",
+                "API",
+                Kind::Token,
+                1,
+                &[
+                    ("API:Key", "one", true),
+                    ("API?Key", "two", true),
+                    ("API/Key", "three", true),
+                ],
+            )],
+            ..Body::default()
+        };
+        let targets: HashSet<String> = named(&body)
+            .into_iter()
+            .map(|(item, _)| item.target.to_lowercase())
+            .collect();
+        assert_eq!(targets.len(), 3);
     }
 
     #[test]

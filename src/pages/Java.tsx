@@ -377,12 +377,14 @@ export default function Java() {
               <i className="ti ti-shield-half" /> {busy ? "应用中…" : scope === "system" ? "应用（将触发 UAC 提权）" : "应用"}</button>
           </>}>
           <div className="field"><label>作用范围</label>
-            <div className={"opt" + (scope === "user" ? " sel" : "")} onClick={() => setScope("user")}><span className="rd" />
+            <div className="opts" role="radiogroup" aria-label="作用范围">
+            <button type="button" role="radio" aria-checked={scope === "user"} className={"opt" + (scope === "user" ? " sel" : "")} onClick={() => setScope("user")}><span className="rd" />
               <div><div className="ot">仅当前用户 <span className="bd n" style={{ fontSize: 10 }}>免管理员</span></div>
-                <div className="od">写 HKCU：用户级 JAVA_HOME + 用户 PATH。无需 UAC 提权。</div></div></div>
-            <div className={"opt" + (scope === "system" ? " sel" : "")} onClick={() => setScope("system")}><span className="rd" />
+                <div className="od">写 HKCU：用户级 JAVA_HOME + 用户 PATH。无需 UAC 提权。</div></div></button>
+            <button type="button" role="radio" aria-checked={scope === "system"} className={"opt" + (scope === "system" ? " sel" : "")} onClick={() => setScope("system")}><span className="rd" />
               <div><div className="ot"><i className="ti ti-shield-lock" style={{ color: "#f5a45a" }} /> 系统全局 <span className="bd w" style={{ fontSize: 10 }}>需管理员 · 需 UAC 提权</span></div>
-                <div className="od">写 HKLM：所有用户生效。命令被系统 PATH 覆盖时选它。</div></div></div>
+                <div className="od">写 HKLM：所有用户生效。命令被系统 PATH 覆盖时选它。</div></div></button>
+            </div>
           </div>
           <div className="banner gray" style={{ margin: 0 }}><i className="ti ti-history lead" /><div className="bt">改动前自动备份 JAVA_HOME 与 PATH，可在「历史」还原。</div></div>
         </Modal>

@@ -7,7 +7,7 @@ import {
   App as AntApp, Button, Divider, Drawer, Dropdown, Empty, Flex, Layout, Menu, Modal, Popover, Segmented,
   Select, Spin, Tag, Tooltip, Typography,
 } from "antd";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { t } from "../../i18n";
 import {
   accountDisplayName, addTag, bodyIsFresh, createFolder, deleteFolder, getBody, listAccounts, listConversations,
@@ -78,11 +78,14 @@ export function App() {
 
   useEffect(() => {
     if (!db || !filter.inBody) return;
+    // A newer list starts its own read; an older one finishing late must not overwrite it.
+    let alive = true;
     void (async () => {
       const map = new Map<string, string>();
       for (const c of convs) if (c.bodyFetchedAt !== null) { const b = await getBody(db, c.key); if (b) map.set(c.key, bodyText(b)); }
-      setBodies(map);
+      if (alive) setBodies(map);
     })();
+    return () => { alive = false; };
   }, [db, convs, filter.inBody]);
 
   const shown = useMemo(() => applyFilter(convs, filter, bodies), [convs, filter, bodies]);
@@ -93,9 +96,13 @@ export function App() {
   const chosen = convs.filter((c) => selected.includes(c.key));
   const tags = allTags(convs);
 
+  // busy is state, so two quick clicks can both see it empty; the ref lets only one task run at a time.
+  const running = useRef(false);
   async function guarded(label: string, task: () => Promise<void>) {
+    if (running.current) return;
+    running.current = true;
     setBusy(label);
-    try { await task(); } catch (e) { message.error(errorText(e)); } finally { setBusy(""); if (db) await reload(db); }
+    try { await task(); } catch (e) { message.error(errorText(e)); } finally { running.current = false; setBusy(""); if (db) await reload(db); }
   }
 
   const refreshOne = async (site: SiteId, note: (text: string) => void) => {
@@ -297,7 +304,7 @@ export function App() {
           options={[{ value: "", label: t("全部账号") }, ...siteAccounts.map((a) => ({ value: a.key, label: accountDisplayName(a) }))]}
         />
         {filter.account && <Tooltip title={t("改备注名")}>
-          <Button type="text" icon={<EditOutlined />} onClick={async () => {
+          <Button type="text" icon={<EditOutlined />} aria-label={t("改备注名")} onClick={async () => {
             const alias = await askText(modal, { title: t("账号备注名"), value: aliasOf(filter.account) });
             if (alias !== null) await renameAccount(db, filter.account, alias).then(() => reload(db));
           }} />

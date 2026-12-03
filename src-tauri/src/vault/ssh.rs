@@ -35,7 +35,7 @@ fn inspect_openssh(text: &str) -> Option<SshInfo> {
     let bits = public
         .key_data()
         .rsa()
-        .and_then(|rsa| rsa.n.as_positive_bytes())
+        .and_then(|rsa| rsa.n().as_positive_bytes())
         .map(bit_length);
     Some(finish(
         key.algorithm().as_str().to_string(),
@@ -161,7 +161,8 @@ pub(crate) fn generate(
     passphrase: &str,
 ) -> Result<KeyPair, String> {
     use ssh_key::private::{KeypairData, RsaKeypair};
-    use ssh_key::rand_core::OsRng;
+    // The system's secure random source, the same one getrandom uses everywhere else.
+    let mut rng = ssh_key::rand_core::UnwrapErr(ssh_key::getrandom::SysRng);
     use ssh_key::{Algorithm, LineEnding, PrivateKey};
 
     // The comment ends up inside a quoted shell command, so only plain characters stay.
@@ -172,8 +173,8 @@ pub(crate) fn generate(
         .take(120)
         .collect();
     let mut key = match algorithm {
-        "ed25519" => PrivateKey::random(&mut OsRng, Algorithm::Ed25519),
-        "rsa" => RsaKeypair::random(&mut OsRng, 4096)
+        "ed25519" => PrivateKey::random(&mut rng, Algorithm::Ed25519),
+        "rsa" => RsaKeypair::random(&mut rng, 4096)
             .and_then(|pair| PrivateKey::new(KeypairData::from(pair), "")),
         _ => return Err(IO.into()),
     }
@@ -182,7 +183,7 @@ pub(crate) fn generate(
     let public_key = key.public_key().to_openssh().map_err(|_| IO.to_string())?;
     if !passphrase.is_empty() {
         key = key
-            .encrypt(&mut OsRng, passphrase)
+            .encrypt(&mut rng, passphrase)
             .map_err(|_| IO.to_string())?;
     }
     let private_key: Zeroizing<String> =
@@ -200,7 +201,8 @@ pub(crate) fn set_passphrase(
     old: &str,
     new: &str,
 ) -> Result<Zeroizing<String>, String> {
-    use ssh_key::rand_core::OsRng;
+    // The system's secure random source, the same one getrandom uses everywhere else.
+    let mut rng = ssh_key::rand_core::UnwrapErr(ssh_key::getrandom::SysRng);
     use ssh_key::{LineEnding, PrivateKey};
 
     let key = PrivateKey::from_openssh(text.trim()).map_err(|_| KEY_FORMAT.to_string())?;
@@ -212,7 +214,7 @@ pub(crate) fn set_passphrase(
     let key = if new.is_empty() {
         key
     } else {
-        key.encrypt(&mut OsRng, new).map_err(|_| IO.to_string())?
+        key.encrypt(&mut rng, new).map_err(|_| IO.to_string())?
     };
     key.to_openssh(LineEnding::LF).map_err(|_| IO.to_string())
 }

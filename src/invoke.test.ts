@@ -25,6 +25,14 @@ describe("safeLogText", () => {
     expect(text).not.toContain("hunter2");
   });
 
+  it("redacts AI provider keys", () => {
+    const text = safeLogText(
+      "keys sk-abcdefghijklmnopqrstuv sk-proj-Abc_def-ghijklmnopqrst sk-ant-api03-abcdefghijklmnop_- task-runner ok",
+    );
+
+    expect(text).toBe("keys [REDACTED] [REDACTED] [REDACTED] task-runner ok");
+  });
+
   it("redacts credentials embedded in URLs while preserving diagnostics", () => {
     const text = safeLogText(
       "request failed: https://example.test/api?access_token=secret-value&resource=release status=403",

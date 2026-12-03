@@ -59,6 +59,10 @@ fn add(service: &str, secret: &[u8], replace: bool) -> Result<(), String> {
     if secret.len() > MAX_SECRET_BYTES || service.len() > 300 {
         return Err("这个值太长，放不进钥匙串".into());
     }
+    // `security -i` reads one command per line: a line break in the name would start another.
+    if service.chars().any(char::is_control) {
+        return Err("钥匙串条目名包含控制字符".into());
+    }
     let line = Zeroizing::new(format!(
         "add-generic-password {}-a {} -s {} -l {} -X {}\n",
         if replace { "-U " } else { "" },
@@ -213,6 +217,14 @@ fn blob(value: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_name_with_a_line_break_never_reaches_security() {
+        for name in ["a\nadd-generic-password -s x", "a\rb"] {
+            assert!(write(name, b"v").is_err());
+            assert!(create(name, b"v").is_err());
+        }
+    }
 
     #[test]
     fn a_password_is_read_in_either_form() {

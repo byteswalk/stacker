@@ -318,73 +318,16 @@ fn unhex(text: &str) -> Result<Vec<u8>, String> {
         .collect()
 }
 
-#[cfg(windows)]
+/// The user's own credentials protect the key (DPAPI on Windows, the login keychain on
+/// macOS): another account, or the same file on another machine, cannot open it.
 fn seal(plain: &[u8]) -> Result<Vec<u8>, String> {
-    dpapi(plain, true)
+    crate::dpapi::seal(plain).map_err(|_| "E_AI_KEY".into())
 }
 
-#[cfg(windows)]
 fn unseal(sealed: &[u8]) -> Result<Vec<u8>, String> {
-    dpapi(sealed, false)
-}
-
-/// The user's own Windows credentials protect the key: another account, or the same file on
-/// another machine, cannot open it.
-#[cfg(windows)]
-fn dpapi(input: &[u8], protect: bool) -> Result<Vec<u8>, String> {
-    use windows_sys::Win32::Foundation::LocalFree;
-    use windows_sys::Win32::Security::Cryptography::{
-        CryptProtectData, CryptUnprotectData, CRYPTPROTECT_UI_FORBIDDEN, CRYPT_INTEGER_BLOB,
-    };
-    let data = CRYPT_INTEGER_BLOB {
-        cbData: input.len() as u32,
-        pbData: input.as_ptr() as *mut u8,
-    };
-    let mut out = CRYPT_INTEGER_BLOB {
-        cbData: 0,
-        pbData: std::ptr::null_mut(),
-    };
-    let ok = unsafe {
-        if protect {
-            CryptProtectData(
-                &data,
-                std::ptr::null(),
-                std::ptr::null(),
-                std::ptr::null(),
-                std::ptr::null(),
-                CRYPTPROTECT_UI_FORBIDDEN,
-                &mut out,
-            )
-        } else {
-            CryptUnprotectData(
-                &data,
-                std::ptr::null_mut(),
-                std::ptr::null(),
-                std::ptr::null(),
-                std::ptr::null(),
-                CRYPTPROTECT_UI_FORBIDDEN,
-                &mut out,
-            )
-        }
-    };
-    if ok == 0 || out.pbData.is_null() {
-        return Err("E_AI_KEY".into());
-    }
-    let bytes = unsafe { std::slice::from_raw_parts(out.pbData, out.cbData as usize) }.to_vec();
-    unsafe {
-        LocalFree(out.pbData as _);
-    }
-    Ok(bytes)
-}
-
-#[cfg(not(windows))]
-fn seal(plain: &[u8]) -> Result<Vec<u8>, String> {
-    crate::macos::protect::seal(plain)
-}
-
-#[cfg(not(windows))]
-fn unseal(sealed: &[u8]) -> Result<Vec<u8>, String> {
-    crate::macos::protect::open(sealed).map(|plain| plain.to_vec())
+    crate::dpapi::open(sealed)
+        .map(|plain| plain.to_vec())
+        .map_err(|_| "E_AI_KEY".into())
 }
 
 #[tauri::command]

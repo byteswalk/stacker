@@ -88,6 +88,41 @@ describe("noticing a login being submitted", () => {
   });
 });
 
+describe("filling from the list under a login field", () => {
+  it("still fills when the click is slow, and moving to the password field keeps the list", async () => {
+    // Open the shadow root so the test can reach the list.
+    const attach = Element.prototype.attachShadow;
+    const open = vi.spyOn(Element.prototype, "attachShadow").mockImplementation(function (this: Element) { return attach.call(this, { mode: "open" }); });
+    const sendMessage = vi.fn(async (m: { type: string }) => {
+      if (m.type === "logins-page") return { logins: [{ user: "me", title: "me @ x" }] };
+      if (m.type === "logins-fill") return { ok: true, password: "secret" };
+      return null;
+    });
+    Object.assign(globalThis, { chrome: { runtime: { sendMessage } } });
+    page(`<form><input name="user"><input type="password"></form>`);
+    await installLogins(document);
+    open.mockRestore();
+    const root = [...document.querySelectorAll("stacker-logins")].at(-1)!.shadowRoot!;
+    const [user, password] = document.querySelectorAll("input");
+
+    user.focus();
+    password.focus();
+    await new Promise((r) => setTimeout(r, 300));
+    const item = root.querySelector<HTMLButtonElement>("button[title='me @ x']");
+    expect(item).not.toBeNull();
+
+    // A real browser moves focus out of the field on mousedown unless it is prevented.
+    const down = new MouseEvent("mousedown", { bubbles: true, cancelable: true });
+    item!.dispatchEvent(down);
+    if (!down.defaultPrevented) password.blur();
+    await new Promise((r) => setTimeout(r, 300));
+    item!.click();
+    await vi.waitFor(() => expect(password.value).toBe("secret"));
+    expect(user.value).toBe("me");
+    expect(root.querySelector("button[title='me @ x']")).toBeNull();
+  });
+});
+
 function store() {
   const map = new Map<string, unknown>();
   return {

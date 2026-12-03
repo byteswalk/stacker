@@ -4,7 +4,7 @@ import "fake-indexeddb/auto";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { getConversation, mergeListing, openDb, updateLocal, upsertAccount } from "../../lib/db";
+import { addExcerpt, getConversation, listExcerpts, mergeListing, openDb, updateLocal, upsertAccount } from "../../lib/db";
 import { LAST_TAB_KEY, type SiteTab } from "../../lib/lastTab";
 import { Popup } from "./Popup";
 
@@ -55,6 +55,37 @@ describe("Popup note", () => {
     act(() => { area()!.focus(); area()!.blur(); });
     await act(async () => { await new Promise((r) => setTimeout(r, 20)); });
     expect((await getConversation(db, "chatgpt:b"))?.note).toBe("edited elsewhere");
+    host.remove();
+  });
+});
+
+describe("Popup excerpts", () => {
+  it("deletes an excerpt only after the confirm", async () => {
+    const db = await openDb();
+    const account = await upsertAccount(db, "chatgpt", { remoteId: "u", label: "ChatGPT" }, 1);
+    await mergeListing(db, account, [{ id: "x", title: "T x", createdAt: 1, updatedAt: 2, archived: false }], true, 1);
+    await addExcerpt(db, { site: "chatgpt", conversationId: "x", url: "", pageTitle: "", text: "keep me", note: "" }, 1);
+    Object.assign(globalThis, {
+      chrome: {
+        storage: { session: { get: vi.fn(async () => ({ [LAST_TAB_KEY]: tabOf("x") })), onChanged: { addListener: () => {}, removeListener: () => {} } } },
+        runtime: { getURL: (p: string) => p },
+        tabs: { create: vi.fn() },
+      },
+    });
+    const host = document.createElement("div");
+    document.body.append(host);
+    act(() => track(createRoot(host)).render(<Popup />));
+    const button = (text: string, scope: ParentNode = document) =>
+      [...scope.querySelectorAll("button")].find((b) => b.textContent?.replace(/\s/g, "") === text);
+    await until(() => !!host.textContent?.includes("keep me"));
+
+    act(() => button("删除", host)!.click());
+    await until(() => !!document.querySelector(".ant-popconfirm"));
+    expect(await listExcerpts(db, "chatgpt", "x")).toHaveLength(1);
+
+    act(() => button("删除", document.querySelector(".ant-popconfirm")!)!.click());
+    await until(() => !host.textContent?.includes("keep me"));
+    expect(await listExcerpts(db, "chatgpt", "x")).toHaveLength(0);
     host.remove();
   });
 });

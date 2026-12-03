@@ -6,6 +6,8 @@ const quietCommands = new Set(["settings_read_log", "vault_touch", "vault_discov
 export function safeLogText(value: unknown): string {
   return String(value)
     .replace(/\bpt-[A-Za-z0-9_-]{16,}\b/g, "[REDACTED]")
+    // AI provider keys: sk-..., sk-proj-..., sk-ant-api03-...
+    .replace(/\bsk-[A-Za-z0-9_-]{16,}/g, "[REDACTED]")
     .replace(/\b(?:github_pat_|ghp_|gho_|glpat-)[A-Za-z0-9_-]{16,}\b/g, "[REDACTED]")
     .replace(/(https?:\/\/)[^\s/@]+:[^\s/@]+@/gi, "$1[REDACTED]@")
     .replace(/([?&](?:access_token|token|client_secret|password)=)[^&#\s]+/gi, "$1[REDACTED]")

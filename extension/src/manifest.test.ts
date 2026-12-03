@@ -12,7 +12,7 @@ describe("manifest", () => {
     expect(manifest.host_permissions).toEqual(SITE_MATCHES);
     expect(manifest.content_scripts).toEqual([{ matches: SITE_MATCHES, js: ["content.js"], run_at: "document_idle" }]);
     expect(JSON.stringify(manifest)).not.toContain("<all_urls>");
-    expect(manifest.permissions).toEqual(["storage", "downloads", "nativeMessaging", "scripting"]);
+    expect(manifest.permissions).toEqual(["storage", "downloads", "nativeMessaging", "scripting", "alarms"]);
     // Asked for at runtime by the logins switch, never at install.
     expect(manifest.optional_host_permissions).toEqual(["https://*/*", "http://*/*"]);
   });

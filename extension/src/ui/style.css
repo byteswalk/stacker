@@ -28,11 +28,12 @@ body { font: 13px/1.55 system-ui, "Microsoft YaHei", "PingFang SC", sans-serif; 
 }
 .brand .logo svg { width: 15px; height: 15px; display: block; }
 
-/* Folder rows reveal their rename/delete buttons on hover only. */
+/* Folder rows reveal their rename/delete buttons on hover or keyboard focus. Collapsed rather than
+   display:none, so Tab can still reach them. */
 .folder-row { display: flex; align-items: center; gap: 4px; width: 100%; }
 .folder-row .grow { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.folder-row .tools { display: none; gap: 2px; }
-.folder-row:hover .tools, .ant-menu-item-selected .folder-row .tools { display: flex; }
+.folder-row .tools { display: flex; gap: 2px; width: 0; overflow: hidden; }
+.folder-row:hover .tools, .folder-row:focus-within .tools, .ant-menu-item-selected .folder-row .tools { width: auto; overflow: visible; }
 
 /* One message of a conversation body, and one excerpt. */
 .msg { padding: 9px 11px; border-radius: 8px; margin-bottom: 8px; white-space: pre-wrap; word-break: break-word; }

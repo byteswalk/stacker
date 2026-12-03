@@ -1,5 +1,5 @@
 import { DeleteOutlined, ExportOutlined, StarFilled, StarOutlined } from "@ant-design/icons";
-import { Alert, Button, Divider, Empty, Flex, Input, Select, Space, Tag, Tooltip, Typography } from "antd";
+import { Alert, Button, Divider, Empty, Flex, Input, Popconfirm, Select, Space, Tag, Tooltip, Typography } from "antd";
 import { useCallback, useEffect, useState } from "react";
 import { t } from "../../i18n";
 import { addTag, conversationKey, deleteExcerpt, getConversation, listExcerpts, listFolders, openDb, updateLocal, type Conversation, type Db, type Excerpt, type Folder } from "../../lib/db";
@@ -53,7 +53,7 @@ export function Popup() {
       <SiteTag site={tab.site} />
       {conv && <Tooltip title={t("收藏")}>
         <Button
-          size="small" type="text"
+          size="small" type="text" aria-label={t("收藏")} aria-pressed={conv.favorite}
           icon={conv.favorite ? <StarFilled style={{ color: "#e4b450" }} /> : <StarOutlined />}
           onClick={() => void save({ favorite: !conv.favorite })}
         />
@@ -90,9 +90,12 @@ export function Popup() {
     {excerpts.map((x) => <div key={x.id} className="msg msg-other">
       {x.text}
       <Flex justify="flex-end">
-        <Button size="small" type="text" danger icon={<DeleteOutlined />} onClick={() => { if (db) void deleteExcerpt(db, x.id).then(load); }}>
-          {t("删除")}
-        </Button>
+        <Popconfirm
+          title={t("删除这条摘录？")} okText={t("删除")} okButtonProps={{ danger: true }} cancelText={t("取消")}
+          onConfirm={() => { if (db) return deleteExcerpt(db, x.id).then(load); }}
+        >
+          <Button size="small" type="text" danger icon={<DeleteOutlined />}>{t("删除")}</Button>
+        </Popconfirm>
       </Flex>
     </div>)}
     {openManage}

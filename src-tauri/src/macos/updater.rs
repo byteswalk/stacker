@@ -81,8 +81,25 @@ pub fn stage(zip: &Path, version: &str) -> Result<Staged, String> {
     stage_beside(&app, zip, version)
 }
 
+/// Digits, letters, dots and dashes, starting with a digit or letter: `0.3.7`, `1.0.0-beta.2`.
+fn plain_version(version: &str) -> bool {
+    version.len() <= 64
+        && version
+            .chars()
+            .next()
+            .is_some_and(|c| c.is_ascii_alphanumeric())
+        && version
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-')
+        && !version.contains("..")
+}
+
 fn stage_beside(app: &Path, zip: &Path, version: &str) -> Result<Staged, String> {
     let manual = "请到发布页下载新版 .dmg 手动安装";
+    // The version names a folder that is cleared first: only a plain version may do that.
+    if !plain_version(version) {
+        return Err(format!("更新版本号格式不正确，{manual}"));
+    }
     let app = app.to_path_buf();
     let parent = app.parent().ok_or("找不到 Stacker 所在的文件夹")?;
     let stage_dir = parent.join(format!("{STAGE_PREFIX}{version}"));
@@ -237,6 +254,21 @@ pub fn clean_up_after_update() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_version_that_is_a_path_clears_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = dir.path().join("apps").join("Stacker.app");
+        std::fs::create_dir_all(&app).unwrap();
+        let victim = dir.path().join("other");
+        std::fs::create_dir_all(&victim).unwrap();
+        let zip = dir.path().join("u.zip");
+        for version in ["../other", "1.0/../../other", "", ".hidden", "1..2"] {
+            assert!(stage_beside(&app, &zip, version).is_err(), "{version}");
+        }
+        assert!(victim.exists());
+        assert!(plain_version("0.3.7") && plain_version("1.0.0-beta.2"));
+    }
 
     /// The whole update on real bundles, by hand on a Mac: `STACKER_TEST_APP` names an installed
     /// Stacker.app and `STACKER_TEST_ZIP` an update zip of the same version.

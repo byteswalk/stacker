@@ -151,7 +151,7 @@ export function EntryList({ entries, today, onView, onEdit, onChanged }: {
         </span>
         <i className={"ti " + (inGroup ? "ti-user" : "ti-key")} aria-hidden="true" />
         <span className="title" translate="no" title={inGroup && account ? `${account}\n${entry.title}` : entry.title}>{name}
-          {entry.windows && <i className={"ti " + (IS_MAC ? "ti-key" : "ti-brand-windows") + " vault-win"} title="已放进 Windows 凭据管理器，本机的其他程序可以按名字取用" />}
+          {entry.windows && <i className={"ti " + (IS_MAC ? "ti-key" : "ti-brand-windows") + " vault-win"} title={tr("已放进 Windows 凭据管理器，本机的其他程序可以按名字取用")} />}
         </span>
         <span className="mut" translate="no" title={where || undefined}>{where || "—"}</span>
         <span className="mut">{tr(CATEGORY_LABELS[categoryOf(entry)])}</span>
@@ -191,7 +191,7 @@ export function EntryList({ entries, today, onView, onEdit, onChanged }: {
         {extra > 0 && <button className="gh xs" title="同一网站同一账号存了几份（常见于从几个浏览器各导入一次）：合成一条，旧密码留在历史里" onClick={() => setMerging(group)}>
           <i className="ti ti-arrows-join" /> {tr("合并 {count} 条重复").replace("{count}", String(extra))}
         </button>}
-        <button className="gh xs" onClick={() => flip(group.key)}><i className={"ti " + (expanded ? "ti-chevron-up" : "ti-list")} /> {expanded ? "收起" : "展开"}</button>
+        <button className="gh xs" aria-expanded={expanded} onClick={() => flip(group.key)}><i className={"ti " + (expanded ? "ti-chevron-up" : "ti-list")} /> {expanded ? "收起" : "展开"}</button>
       </span>
     </div>;
   };

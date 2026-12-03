@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { Modal, useToast } from "../../ui";
+import { ConfirmModal, Modal, useToast } from "../../ui";
 import { vaultApi, vaultError, type EntryInput, type EntryView, type Kind } from "./api";
 import { generalKind, KIND_LABELS, KIND_ORDER, TEMPLATES } from "./labels";
 
@@ -77,8 +77,13 @@ export function oversizedField(draft: Draft): string | null {
 
 export function EntryEditor({ entry, onSaved, onClose }: { entry: EntryView | null; onSaved: (view: EntryView) => void; onClose: () => void }) {
   const toast = useToast();
-  const [draft, setDraft] = useState<Draft>(() => draftFrom(entry));
+  const [initial] = useState<Draft>(() => draftFrom(entry));
+  const [draft, setDraft] = useState<Draft>(initial);
   const [busy, setBusy] = useState(false);
+  const [leaving, setLeaving] = useState(false);
+  // Closing with unsaved edits asks first; what would be saved is compared, not the boxes' view state.
+  const dirty = JSON.stringify(toEntryInput(draft)) !== JSON.stringify(toEntryInput(initial));
+  const close = () => { if (dirty) setLeaving(true); else onClose(); };
   const picker = useRef<HTMLInputElement>(null);
   // A pasted private key fills in its public key: the public key is part of the private one.
   const privateField = draft.kind === "ssh_key" ? draft.fields.find((field) => field.secret && field.name.includes("私钥")) : undefined;
@@ -157,8 +162,8 @@ export function EntryEditor({ entry, onSaved, onClose }: { entry: EntryView | nu
   }
 
   return (
-    <Modal wide title={entry ? "编辑条目" : "新建条目"} icon="ti-key" onClose={busy ? undefined : onClose}
-      footer={<><button className="gh sm" disabled={busy} onClick={onClose}>取消</button><button className="pr sm" disabled={busy} onClick={() => void submit()}>保存</button></>}>
+    <Modal wide title={entry ? "编辑条目" : "新建条目"} icon="ti-key" onClose={busy ? undefined : close}
+      footer={<><button className="gh sm" disabled={busy} onClick={close}>取消</button><button className="pr sm" disabled={busy} onClick={() => void submit()}>保存</button></>}>
       <div className="vault-form vault-editor">
         <div className="vault-editor-pair">
           <label>标题<input className="ip full" autoFocus={!entry} value={draft.title} placeholder="例如：GitHub 个人令牌" onChange={(e) => update({ title: e.target.value })} /></label>
@@ -221,6 +226,8 @@ export function EntryEditor({ entry, onSaved, onClose }: { entry: EntryView | nu
         </div>
         <label>备注<textarea className="ip full" rows={3} value={draft.note} placeholder="例如：怎么生成的、绑定哪个邮箱、权限范围" onChange={(e) => update({ note: e.target.value })} /></label>
       </div>
+      {leaving && <ConfirmModal title="放弃未保存的修改" danger confirmLabel="放弃修改"
+        message="这个条目有修改还没保存，关闭后这些修改会丢失。" onConfirm={onClose} onClose={() => setLeaving(false)} />}
     </Modal>
   );
 }

@@ -66,7 +66,12 @@ const bridge = createBridge(connectChrome, {
       .catch((e) => console.warn("Stacker sync: queueing a full resync failed", e));
   },
 });
+// The service worker is stopped when idle, so the last sync time lives in session storage too.
+const LAST_SYNC_KEY = "lastSyncAt";
 let lastSyncAt: number | null = null;
+void chrome.storage.session.get(LAST_SYNC_KEY).then((v) => {
+  if (lastSyncAt === null && typeof v[LAST_SYNC_KEY] === "number") lastSyncAt = v[LAST_SYNC_KEY];
+});
 let flushing = false;
 let flushAgain = false;
 let flushTimer: ReturnType<typeof setTimeout> | undefined;
@@ -79,6 +84,7 @@ async function runFlush() {
     if (await outboxCount(db)) {
       await flush(db, bridge.call);
       lastSyncAt = Date.now();
+      await chrome.storage.session.set({ [LAST_SYNC_KEY]: lastSyncAt });
     }
   } catch (e) {
     // Not connected or Stacker refused (BridgeError, e.g. E_NOT_CONNECTED/E_TIMEOUT): the changes
@@ -97,6 +103,10 @@ function flushSoon(delayMs: number) {
 
 onOutboxChange(() => flushSoon(500));
 flushSoon(1000);
+// A timer dies with the worker; the alarm wakes it to retry whatever is still queued.
+const FLUSH_ALARM = "stacker-flush";
+void chrome.alarms.create(FLUSH_ALARM, { periodInMinutes: 1 });
+chrome.alarms.onAlarm.addListener((alarm) => { if (alarm.name === FLUSH_ALARM) void runFlush(); });
 
 const EXTENSION_URL = chrome.runtime.getURL("");
 const handleBridge = createBridgeHandler({ bridge, openDb, flushSoon, lastSyncAt: () => lastSyncAt });
