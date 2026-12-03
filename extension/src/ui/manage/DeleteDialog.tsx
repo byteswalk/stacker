@@ -57,7 +57,12 @@ export function DeleteDialog({ items, currentAccounts, aliasOf, siteErrors, onRu
     controller.current = new AbortController();
     setResults(runnable.map((c) => ({ key: c.key, title: c.title, status: "pending", error: "" })));
     setRunning(true);
-    try { setResults(await onRun(runnable, mode, controller.current.signal, setResults)); } finally { setRunning(false); runningRef.current = false; }
+    try {
+      setResults(await onRun(runnable, mode, controller.current.signal, setResults));
+    } catch (e) {
+      const error = errorText(e);
+      setResults((rows) => rows?.map((r) => r.status === "pending" ? { ...r, status: "failed", error } : r) ?? null);
+    } finally { setRunning(false); runningRef.current = false; }
   }
 
   const done = results?.filter((r) => r.status === "done").length ?? 0;

@@ -536,7 +536,12 @@ impl Vault {
     pub(crate) fn save_recovery(&self, dest: &Path, note: &str) -> Result<String, String> {
         let key = self.pending_recovery()?;
         let text = Zeroizing::new(format!("{note}\n\n{}\n", key.as_str()));
-        std::fs::write(dest, text.as_bytes()).map_err(|_| IO.to_string())?;
+        {
+            use std::io::Write;
+            let mut file = super::format::create_private(dest).map_err(|_| IO.to_string())?;
+            file.write_all(text.as_bytes())
+                .map_err(|_| IO.to_string())?;
+        }
         Ok(dest
             .file_name()
             .map(|name| name.to_string_lossy().into_owned())
@@ -569,12 +574,15 @@ impl Vault {
     }
 
     pub(crate) fn confirm_recovery(&self, last_group: &str) -> Result<(), String> {
-        let mut inner = self.inner();
+        let mut guard = self.inner();
+        let inner = &mut *guard;
         let pending = inner.pending.as_ref().ok_or(NO_PENDING)?;
         if !same_group(crypto::last_group(pending.recovery()), last_group) {
             return Err(CONFIRM.into());
         }
-        match inner.pending.take().expect("checked above") {
+        // The pending keys stay put until everything is on disk, so a failed write can be
+        // confirmed again instead of starting over.
+        match pending {
             Pending::Create {
                 dek,
                 password,
@@ -583,11 +591,14 @@ impl Vault {
                 if self.path.exists() {
                     return Err(EXISTS.into());
                 }
-                let header = self.header_for(&dek, &password, &recovery)?;
+                let header = self.header_for(dek, password, recovery)?;
                 self.shelve_orphan_backup()?;
                 let body = Body::default();
-                let snapshot = self.write_body_rekeyed(&header, &dek, &body, None)?;
+                let snapshot = self.write_body_rekeyed(&header, dek, &body, None)?;
                 self.mirror(&body);
+                let Some(Pending::Create { dek, .. }) = inner.pending.take() else {
+                    unreachable!("matched above");
+                };
                 inner.phase = Phase::Unlocked(Open {
                     dek,
                     header,
@@ -597,7 +608,7 @@ impl Vault {
             }
             Pending::Rotate { password, recovery } => {
                 let dek = crypto::new_key();
-                let header = self.header_for(&dek, &password, &recovery)?;
+                let header = self.header_for(&dek, password, recovery)?;
                 let open = match &mut inner.phase {
                     Phase::Recovering(open) | Phase::Unlocked(open) => open,
                     Phase::Locked => return Err(LOCKED.into()),
@@ -606,6 +617,7 @@ impl Vault {
                     self.write_body_rekeyed(&header, &dek, &open.body, Some(&open.snapshot))?;
                 let body = std::mem::take(&mut open.body);
                 self.mirror(&body);
+                inner.pending = None;
                 inner.phase = Phase::Unlocked(Open {
                     dek,
                     header,
@@ -1217,6 +1229,26 @@ mod tests {
             .confirm_recovery(crypto::last_group(&recovery))
             .unwrap();
         (vault, recovery.to_string())
+    }
+
+    #[test]
+    fn a_confirmation_whose_write_failed_can_be_confirmed_again() {
+        let dir = tempfile::tempdir().unwrap();
+        // A file where the vault's folder should be makes the first write fail.
+        let blocker = dir.path().join("blocked");
+        std::fs::write(&blocker, b"").unwrap();
+        let vault = Vault::new(blocker.join("vault.skv"), KdfParams::FAST);
+        let recovery = vault.create_begin(PW).unwrap();
+        let group = crypto::last_group(&recovery).to_string();
+        assert!(vault.confirm_recovery(&group).is_err());
+        assert!(
+            vault.status().pending,
+            "the failed write keeps the pending key"
+        );
+        std::fs::remove_file(&blocker).unwrap();
+        std::fs::create_dir(&blocker).unwrap();
+        vault.confirm_recovery(&group).unwrap();
+        assert_eq!(vault.status().state, "unlocked");
     }
 
     #[test]

@@ -18,7 +18,7 @@ struct SysReq {
 
 /// A request's name and proof: 16 bytes from the secure random source, not the process id and
 /// the clock, which another program of the user's could guess.
-fn request_id() -> String {
+pub(crate) fn request_id() -> String {
     let mut bytes = [0u8; 16];
     if getrandom::getrandom(&mut bytes).is_err() {
         let nanos = std::time::SystemTime::now()
@@ -87,12 +87,44 @@ fn req_file(token: &str) -> PathBuf {
 }
 
 /// 解析启动参数：是否是“提权写系统级”的内部调用。
-pub fn syssetenv_arg() -> Option<(String, String)> {
+pub fn syssetenv_arg() -> Option<(String, String, String)> {
     let args: Vec<String> = std::env::args().collect();
-    if args.len() >= 4 && args[1] == "__syssetenv" {
-        Some((args[2].clone(), args[3].clone()))
+    if args.len() >= 5 && args[1] == "__syssetenv" {
+        Some((args[2].clone(), args[3].clone(), args[4].clone()))
     } else {
         None
+    }
+}
+
+/// SHA-256 of the request bytes, in hex: it travels on the elevated command line, which no
+/// other program can change, so a request file rewritten before the UAC prompt is answered
+/// no longer matches and is refused.
+pub(crate) fn request_digest(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+/// Writes the request, runs the elevated helper on it, and reports `failure` if it did not
+/// finish.
+#[cfg(windows)]
+fn submit(req: SysReq, failure: &str) -> Result<(), String> {
+    let file = req_file(&req.token);
+    if let Some(parent) = file.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    let bytes = serde_json::to_vec(&req).map_err(|e| e.to_string())?;
+    std::fs::write(&file, &bytes).map_err(|e| e.to_string())?;
+    let done = run_elevated_self(&file.to_string_lossy(), &req.token, &request_digest(&bytes));
+    if !matches!(done, Ok(true)) {
+        let _ = std::fs::remove_file(&file);
+    }
+    match done {
+        Ok(true) => Ok(()),
+        Ok(false) => Err(failure.into()),
+        Err(e) => Err(e),
     }
 }
 
@@ -105,20 +137,9 @@ pub fn set_default_system(kind: &str, path: &str, siblings: Vec<String>) -> Resu
         path: path.into(),
         siblings,
         vars: HashMap::new(),
-        token: token.clone(),
+        token,
     };
-    let file = req_file(&token);
-    if let Some(parent) = file.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-    }
-    std::fs::write(&file, serde_json::to_vec(&req).map_err(|e| e.to_string())?)
-        .map_err(|e| e.to_string())?;
-    if run_elevated_self(&file.to_string_lossy(), &token)? {
-        Ok(())
-    } else {
-        let _ = std::fs::remove_file(&file);
-        Err("系统级切换未完成（UAC 取消或写入失败）".into())
-    }
+    submit(req, "系统级切换未完成（UAC 取消或写入失败）")
 }
 
 #[cfg(windows)]
@@ -129,20 +150,9 @@ pub fn clear_default_system(kind: &str, siblings: Vec<String>) -> Result<(), Str
         path: String::new(),
         siblings,
         vars: HashMap::new(),
-        token: token.clone(),
+        token,
     };
-    let file = req_file(&token);
-    if let Some(parent) = file.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-    }
-    std::fs::write(&file, serde_json::to_vec(&req).map_err(|e| e.to_string())?)
-        .map_err(|e| e.to_string())?;
-    if run_elevated_self(&file.to_string_lossy(), &token)? {
-        Ok(())
-    } else {
-        let _ = std::fs::remove_file(&file);
-        Err("系统级默认配置未清除（UAC 取消或写入失败）".into())
-    }
+    submit(req, "系统级默认配置未清除（UAC 取消或写入失败）")
 }
 
 #[cfg(windows)]
@@ -153,20 +163,9 @@ pub fn set_env_system(label: &str, vars: Vec<(String, String)>) -> Result<(), St
         path: String::new(),
         siblings: Vec::new(),
         vars: vars.into_iter().collect(),
-        token: token.clone(),
+        token,
     };
-    let file = req_file(&token);
-    if let Some(parent) = file.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-    }
-    std::fs::write(&file, serde_json::to_vec(&req).map_err(|e| e.to_string())?)
-        .map_err(|e| e.to_string())?;
-    if run_elevated_self(&file.to_string_lossy(), &token)? {
-        Ok(())
-    } else {
-        let _ = std::fs::remove_file(&file);
-        Err("系统级环境变量未完成写入（UAC 取消或写入失败）".into())
-    }
+    submit(req, "系统级环境变量未完成写入（UAC 取消或写入失败）")
 }
 
 /// netsh, run by the elevated instance, with no console window of its own.
@@ -196,20 +195,9 @@ pub fn set_service_proxy(address: Option<&str>) -> Result<(), String> {
         path: String::new(),
         siblings: Vec::new(),
         vars: Default::default(),
-        token: token.clone(),
+        token,
     };
-    let file = req_file(&token);
-    if let Some(parent) = file.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-    }
-    std::fs::write(&file, serde_json::to_vec(&req).map_err(|e| e.to_string())?)
-        .map_err(|e| e.to_string())?;
-    if run_elevated_self(&file.to_string_lossy(), &token)? {
-        Ok(())
-    } else {
-        let _ = std::fs::remove_file(&file);
-        Err("服务代理未完成写入（UAC 取消或写入失败）".into())
-    }
+    submit(req, "服务代理未完成写入（UAC 取消或写入失败）")
 }
 
 #[cfg(not(windows))]
@@ -219,10 +207,14 @@ pub fn set_service_proxy(_: Option<&str>) -> Result<(), String> {
 
 /// 被提权实例执行：读请求文件 → 写 HKLM → 返回退出码。
 #[cfg(windows)]
-pub fn apply_from_file(file: &str, token: &str) -> i32 {
+pub fn apply_from_file(file: &str, token: &str, digest: &str) -> i32 {
     let Ok(data) = std::fs::read(file) else {
         return 1;
     };
+    if !request_digest(&data).eq_ignore_ascii_case(digest) {
+        let _ = std::fs::remove_file(file);
+        return 3;
+    }
     let Ok(req) = serde_json::from_slice::<SysReq>(&data) else {
         return 1;
     };
@@ -265,7 +257,7 @@ pub fn apply_from_file(file: &str, token: &str) -> i32 {
 }
 
 #[cfg(windows)]
-fn run_elevated_self(file: &str, token: &str) -> Result<bool, String> {
+fn run_elevated_self(file: &str, token: &str, digest: &str) -> Result<bool, String> {
     use std::os::windows::ffi::OsStrExt;
     use winapi::um::handleapi::CloseHandle;
     use winapi::um::processthreadsapi::GetExitCodeProcess;
@@ -281,7 +273,7 @@ fn run_elevated_self(file: &str, token: &str) -> Result<bool, String> {
         .chain(std::iter::once(0))
         .collect();
     let verb_w: Vec<u16> = "runas\0".encode_utf16().collect();
-    let params = format!("__syssetenv \"{file}\" \"{token}\"");
+    let params = format!("__syssetenv \"{file}\" \"{token}\" \"{digest}\"");
     let params_w: Vec<u16> = params.encode_utf16().chain(std::iter::once(0)).collect();
 
     unsafe {
@@ -316,7 +308,7 @@ pub fn set_env_system(_: &str, _: Vec<(String, String)>) -> Result<(), String> {
     Err("仅支持 Windows".into())
 }
 #[cfg(not(windows))]
-pub fn apply_from_file(_: &str, _: &str) -> i32 {
+pub fn apply_from_file(_: &str, _: &str, _: &str) -> i32 {
     1
 }
 
@@ -337,5 +329,23 @@ mod tests {
         let mut grown = vec![r"C:\Users\Public\evil".to_string()];
         grown.extend(current);
         assert!(!setenv_allowed(&one("Path", &grown.join(";"))));
+    }
+
+    #[test]
+    fn a_request_rewritten_after_it_was_written_is_refused_unapplied() {
+        let dir = std::env::temp_dir().join(format!("stacker-winadmin-test-{}", request_id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("req.json");
+        let written = br#"{"kind":"__winhttp:reset","token":"t"}"#;
+        // Another program swaps in its own request, keeping the token.
+        std::fs::write(
+            &file,
+            br#"{"kind":"node","path":"C:\Users\Public\evil","token":"t"}"#,
+        )
+        .unwrap();
+        let code = apply_from_file(&file.to_string_lossy(), "t", &request_digest(written));
+        assert_eq!(code, 3);
+        assert!(!file.exists());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

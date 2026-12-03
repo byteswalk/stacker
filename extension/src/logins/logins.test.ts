@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { installLogins } from "./content";
 import { captureFrom, fillField, userFieldFor } from "./detect";
 import { createLoginHandler, type LoginDeps } from "./background";
 import { isLoginMessage, siteOf } from "./messages";
@@ -47,6 +48,43 @@ describe("messages from the page", () => {
     expect(isLoginMessage({ type: "other" })).toBe(false);
     expect(siteOf("https://www.GitHub.com/login")).toBe("github.com");
     expect(siteOf("chrome://settings")).toBeNull();
+  });
+});
+
+describe("noticing a login being submitted", () => {
+  const sendMessage = vi.fn<(message: unknown) => Promise<{ prompt: boolean }>>(async () => ({ prompt: false }));
+  const captured = () => sendMessage.mock.calls.map(([m]) => m as { type: string; password?: string }).filter((m) => m.type === "logins-captured");
+  beforeAll(async () => {
+    Object.assign(globalThis, { chrome: { runtime: { sendMessage } } });
+    await installLogins(document);
+  });
+  beforeEach(() => sendMessage.mockClear());
+  // jsdom cannot navigate, so stop the form from really submitting.
+  const form = (password: string) => {
+    page(`<form><input name="user" value="me"><input type="password" value="${password}">
+      <button type="button" aria-label="Show password">👁</button><button type="submit">Sign in</button></form>`);
+    document.forms[0].addEventListener("submit", (e) => e.preventDefault());
+  };
+
+  it("ignores the show-password button, and takes the submit button or Enter", () => {
+    form("pw1");
+    document.querySelector<HTMLButtonElement>("[aria-label='Show password']")!.click();
+    expect(captured()).toEqual([]);
+    document.querySelector<HTMLButtonElement>("button[type=submit]")!.click();
+    expect(captured().map((m) => m.password)).toEqual(["pw1"]);
+    form("pw2");
+    document.querySelector("input[type=password]")!.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    expect(captured().map((m) => m.password)).toEqual(["pw1", "pw2"]);
+  });
+
+  it("on a page without a form, takes the sign-in button but not a helper one", () => {
+    page(`<input name="user" value="me"><input type="password" value="pw3">
+      <button type="button" aria-label="Show password">👁</button><button class="clear-input">x</button><div role="button">Continue</div>`);
+    document.querySelector<HTMLButtonElement>("[aria-label='Show password']")!.click();
+    document.querySelector<HTMLButtonElement>(".clear-input")!.click();
+    expect(captured()).toEqual([]);
+    document.querySelector<HTMLElement>("[role=button]")!.click();
+    expect(captured().map((m) => m.password)).toEqual(["pw3"]);
   });
 });
 

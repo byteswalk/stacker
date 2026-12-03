@@ -107,6 +107,17 @@ function attachFill(doc: Document, root: ShadowRoot, logins: LoginChoice[]) {
   doc.addEventListener("scroll", hide, true);
 }
 
+const HELPER_WORDS = /show|hide|reveal|toggle|eye|clear|close|cancel|forgot|显示|隐藏|清除|清空|关闭|取消|忘记/i;
+
+/** Buttons beside a login form that do not sign in: show password, clear, close, forgot password. */
+function isHelperButton(el: Element): boolean {
+  const type = el.getAttribute("type");
+  if (type === "reset") return true;
+  if (type === "button" && (el.hasAttribute("aria-pressed") || el.hasAttribute("aria-expanded"))) return true;
+  const label = [el.getAttribute("aria-label"), el.getAttribute("title"), el.getAttribute("class"), el.textContent].join(" ");
+  return HELPER_WORDS.test(label);
+}
+
 /** Watches for a login being submitted and passes it to the background, which decides whether to ask. */
 function watchSubmits(doc: Document, root: ShadowRoot) {
   let last = "";
@@ -121,11 +132,11 @@ function watchSubmits(doc: Document, root: ShadowRoot) {
     if (result?.prompt) showSaveBar(doc, root, { user: found.user, host: location.hostname.replace(/^www\./, "") });
   };
   doc.addEventListener("submit", (event) => { if (event.target instanceof HTMLFormElement) void report(event.target); }, true);
+  // A password inside a form is caught by its submit or by Enter; clicks only matter for formless sign-ins.
   doc.addEventListener("click", (event) => {
     const target = event.target instanceof Element ? event.target.closest("button, input[type=submit], [role=button]") : null;
-    if (!target) return;
-    const form = target.closest("form");
-    if (form ? passwordFields(form).length : passwordFields(doc).length) void report(form ?? doc);
+    if (!target || target.closest("form") || isHelperButton(target)) return;
+    if (passwordFields(doc).some((field) => !field.form)) void report(doc);
   }, true);
   doc.addEventListener("keydown", (event) => {
     if (event.key === "Enter" && event.target instanceof HTMLInputElement && event.target.type === "password") void report(event.target.form ?? doc);

@@ -97,18 +97,20 @@ impl ElevatedProgress {
     }
 }
 
-pub(crate) fn helper_arg() -> Option<(String, String)> {
+pub(crate) fn helper_arg() -> Option<(String, String, String)> {
     let args = std::env::args().collect::<Vec<_>>();
-    (args.len() >= 4 && args[1] == "__space_helper").then(|| (args[2].clone(), args[3].clone()))
+    (args.len() >= 5 && args[1] == "__space_helper")
+        .then(|| (args[2].clone(), args[3].clone(), args[4].clone()))
 }
 
-pub(crate) fn run_helper_from_file(file: &str, token: &str) -> i32 {
+pub(crate) fn run_helper_from_file(file: &str, token: &str, digest: &str) -> i32 {
     let request_path = Path::new(file);
     let response_path = response_file(request_path);
     let progress_path = progress_file(request_path);
     let cancel_path = cancel_file(request_path);
-    let result = read_and_validate_request(request_path, token, Utc::now().timestamp_millis())
-        .and_then(|request| execute_request(request, Some(&progress_path), Some(&cancel_path)));
+    let result =
+        read_and_validate_request(request_path, token, digest, Utc::now().timestamp_millis())
+            .and_then(|request| execute_request(request, Some(&progress_path), Some(&cancel_path)));
     let response = match result {
         Ok(payload) => ElevatedResponse {
             version: RESULT_VERSION,
@@ -230,9 +232,14 @@ fn execute_request(
                 .into_iter()
                 .map(PathBuf::from)
                 .collect::<Vec<_>>();
-            let result = build_indexed_result(&roots, &CancellationToken::default(), |stats| {
+            let token = CancellationToken::default();
+            let result = build_indexed_result(&roots, &token, |stats| {
                 if let Some(path) = progress_path {
                     let _ = write_json_atomic(path, &ElevatedProgress::from_walk_stats(stats));
+                }
+                // The window asked to stop: the walk ends at its next check.
+                if cancel_path.is_some_and(Path::exists) {
+                    token.cancel();
                 }
             })
             .map_err(|error| error.to_string())?;
@@ -244,11 +251,17 @@ fn execute_request(
 fn read_and_validate_request(
     path: &Path,
     expected_token: &str,
+    expected_digest: &str,
     now_ms: i64,
 ) -> Result<ElevatedRequest, String> {
     validate_request_path(path, expected_token)?;
     let bytes =
         std::fs::read(path).map_err(|_| "The elevated request is unavailable.".to_string())?;
+    // The digest came on the elevated command line, which no other program can change: a
+    // request file rewritten while the UAC prompt waited no longer matches.
+    if !crate::winadmin::request_digest(&bytes).eq_ignore_ascii_case(expected_digest) {
+        return Err("The elevated request was changed after it was written.".into());
+    }
     let request = serde_json::from_slice::<ElevatedRequest>(&bytes)
         .map_err(|_| "The elevated request is invalid.".to_string())?;
     validate_request(&request, expected_token, now_ms)?;
@@ -335,9 +348,13 @@ fn run_request(
     let _ = std::fs::remove_file(&progress_path);
     let _ = std::fs::remove_file(&cancel_path);
     write_json_atomic(&path, &request)?;
+    let digest = crate::winadmin::request_digest(
+        &serde_json::to_vec(&request).map_err(|error| error.to_string())?,
+    );
     let run_result = run_elevated_self(
         &path,
         &request.token,
+        &digest,
         cancellation,
         &progress_path,
         &cancel_path,
@@ -381,11 +398,7 @@ fn write_json_atomic(path: &Path, value: &impl Serialize) -> Result<(), String> 
 }
 
 fn request_token() -> String {
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|duration| duration.as_nanos())
-        .unwrap_or_default();
-    format!("{}-{nanos}", std::process::id())
+    crate::winadmin::request_id()
 }
 
 fn helper_dir() -> PathBuf {
@@ -447,6 +460,7 @@ fn is_same_or_descendant(path: &str, root: &str) -> bool {
 fn run_elevated_self(
     file: &Path,
     token: &str,
+    digest: &str,
     cancellation: Option<&CancellationToken>,
     progress_path: &Path,
     cancel_path: &Path,
@@ -468,7 +482,10 @@ fn run_elevated_self(
         .chain(std::iter::once(0))
         .collect::<Vec<_>>();
     let verb = "runas\0".encode_utf16().collect::<Vec<_>>();
-    let parameters = format!("__space_helper \"{}\" \"{token}\"", file.display());
+    let parameters = format!(
+        "__space_helper \"{}\" \"{token}\" \"{digest}\"",
+        file.display()
+    );
     let parameters = parameters
         .encode_utf16()
         .chain(std::iter::once(0))
@@ -530,6 +547,7 @@ fn run_elevated_self(
 fn run_elevated_self(
     _: &Path,
     _: &str,
+    _: &str,
     _: Option<&CancellationToken>,
     _: &Path,
     _: &Path,
@@ -565,6 +583,45 @@ mod tests {
                 plan,
             },
         }
+    }
+
+    #[test]
+    fn a_request_rewritten_after_it_was_written_is_refused() {
+        let root = tempfile::tempdir().unwrap();
+        let mut request = cleanup_request(root.path());
+        request.token = request_token();
+        request.created_at_ms = Utc::now().timestamp_millis();
+        let path = request_file(&request.token);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let written = serde_json::to_vec(&request).unwrap();
+        let digest = crate::winadmin::request_digest(&written);
+        request.roots = vec![r"C:\Windows".into()];
+        std::fs::write(&path, serde_json::to_vec(&request).unwrap()).unwrap();
+        let now = Utc::now().timestamp_millis();
+        let refused = read_and_validate_request(&path, &request.token, &digest, now);
+        std::fs::write(&path, &written).unwrap();
+        let accepted = read_and_validate_request(&path, &request.token, &digest, now);
+        let _ = std::fs::remove_file(&path);
+        assert!(refused.is_err());
+        assert!(accepted.is_ok());
+    }
+
+    #[test]
+    fn a_deep_scan_stops_when_the_window_asks() {
+        let root = tempfile::tempdir().unwrap();
+        for n in 0..50 {
+            std::fs::write(root.path().join(format!("f{n}")), b"x").unwrap();
+        }
+        let cancel = root.path().join("stop.cancel");
+        std::fs::write(&cancel, b"").unwrap();
+        let request = ElevatedRequest {
+            version: REQUEST_VERSION,
+            token: "t".into(),
+            created_at_ms: 0,
+            roots: vec![root.path().to_string_lossy().into_owned()],
+            operation: ElevatedOperation::DeepScan,
+        };
+        assert!(execute_request(request, None, Some(&cancel)).is_err());
     }
 
     #[test]

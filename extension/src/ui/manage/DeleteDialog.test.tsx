@@ -28,7 +28,7 @@ afterEach(() => {
 });
 
 const ALIAS: Record<string, string> = { "chatgpt:u": "工作号", "chatgpt:other": "私人号", "claude:o": "Claude 号" };
-function mount(onRun = vi.fn(async () => []), items = [conv("a"), conv("b", "chatgpt:other"), conv("c")], siteErrors: Partial<Record<SiteId, string>> = {}) {
+function mount(onRun = vi.fn(async (): Promise<ItemResult[]> => []), items = [conv("a"), conv("b", "chatgpt:other"), conv("c")], siteErrors: Partial<Record<SiteId, string>> = {}) {
   host = document.createElement("div");
   document.body.append(host);
   root = createRoot(host);
@@ -90,6 +90,15 @@ describe("DeleteDialog", () => {
     const after = new Event("beforeunload", { cancelable: true });
     window.dispatchEvent(after);
     expect(after.defaultPrevented).toBe(false);
+  });
+  it("marks the rows still waiting as failed when the run itself fails", async () => {
+    mount(vi.fn(async () => { throw new Error("E_NOT_CONNECTED"); }));
+    await act(async () => button("删除 2 条").click());
+    expect(ui().querySelector(".results .anticon-loading")).toBeNull();
+    expect(ui().querySelectorAll("ul.results li .icon > .anticon-close-circle")).toHaveLength(3);
+    expect(ui().textContent).toContain("已完成 0 / 3");
+    expect(ui().textContent).toContain("未连接 Stacker");
+    expect((button("完成") as HTMLButtonElement).disabled).toBe(false);
   });
   it("leaves out an unverified site's items and says why", async () => {
     const reason = "未实测：该站点的接口还没有在真实账号上核对过，暂不支持删除";

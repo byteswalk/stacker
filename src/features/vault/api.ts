@@ -56,6 +56,7 @@ export const vaultApi = {
   save: (input: EntryInput) => invoke<EntryView>("vault_save", { input }),
   reveal: (id: string, field: string) => invoke<string>("vault_reveal", { id, field }),
   copy: (id: string, field: string) => invoke<void>("vault_copy", { id, field }),
+  copyText: (text: string) => invoke<void>("vault_copy_text", { text }),
   history: (id: string) => invoke<HistoryView[]>("vault_history", { id }),
   historyReveal: (id: string, index: number) => invoke<string>("vault_history_reveal", { id, index }),
   historyCopy: (id: string, index: number) => invoke<void>("vault_history_copy", { id, index }),

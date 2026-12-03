@@ -40,6 +40,15 @@ pub(crate) struct Fillable {
     pub user: String,
     pub title: String,
     pub target: String,
+    /// Saved for a plain `http://` address. Only such a login is offered on an http page:
+    /// one saved over https never goes to a page anyone on the network can read or fake.
+    #[serde(default)]
+    pub insecure: bool,
+}
+
+/// Whether a URL is a plain http address.
+fn is_http(url: &str) -> bool {
+    url::Url::parse(url.trim()).is_ok_and(|url| url.scheme() == "http")
 }
 
 /// The site a URL belongs to, the way logins are matched: its host, without `www.`.
@@ -103,6 +112,7 @@ pub(crate) fn fillable(body: &Body) -> Vec<Fillable> {
                 user: value(entry, USER_FIELD).to_string(),
                 title: entry.title.clone(),
                 target,
+                insecure: is_http(value(entry, URL_FIELD)),
             })
         })
         .collect()
@@ -139,9 +149,10 @@ pub(crate) fn read_index(path: &Path) -> Vec<Fillable> {
 /// The logins for a page, best match first: the exact site before its parent domains.
 pub(crate) fn matches(index: &[Fillable], page_url: &str) -> Vec<Fillable> {
     let page = host_of(page_url);
+    let http_page = is_http(page_url);
     let mut found: Vec<Fillable> = index
         .iter()
-        .filter(|item| same_site(&page, &item.host))
+        .filter(|item| same_site(&page, &item.host) && (item.insecure || !http_page))
         .cloned()
         .collect();
     found.sort_by_key(|item| std::cmp::Reverse(item.host.len()));
@@ -420,6 +431,26 @@ mod tests {
             "gh"
         );
         assert!(password_for(&store, &index, "https://github.com/login", "you").is_none());
+    }
+
+    #[test]
+    fn a_login_saved_over_https_is_never_offered_on_an_http_page() {
+        let mut body = Body::default();
+        take_in(
+            &mut body,
+            &[
+                captured("https://example.com/login", "me", "secure", true),
+                captured("http://router.lan/", "admin", "plain", true),
+            ],
+        );
+        let store = Memory::default();
+        wincred::sync(&store, &body);
+        let index = fillable(&body);
+        assert!(matches(&index, "http://example.com/login").is_empty());
+        assert!(password_for(&store, &index, "http://example.com/login", "me").is_none());
+        assert_eq!(matches(&index, "https://sub.example.com/").len(), 1);
+        assert_eq!(matches(&index, "http://router.lan/").len(), 1);
+        assert_eq!(matches(&index, "https://router.lan/").len(), 1);
     }
 
     #[test]

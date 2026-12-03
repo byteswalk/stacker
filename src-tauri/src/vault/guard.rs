@@ -113,7 +113,52 @@ fn session_locked() -> bool {
     }
 }
 
-#[cfg(not(windows))]
+/// The login session's own record says whether the screen is locked
+/// (`CGSSessionScreenIsLocked`, present and true only while it is).
+#[cfg(target_os = "macos")]
+fn session_locked() -> bool {
+    use std::ffi::c_void;
+    type CFTypeRef = *const c_void;
+    #[link(name = "CoreGraphics", kind = "framework")]
+    extern "C" {
+        fn CGSessionCopyCurrentDictionary() -> CFTypeRef;
+    }
+    #[link(name = "CoreFoundation", kind = "framework")]
+    extern "C" {
+        fn CFStringCreateWithCString(
+            alloc: CFTypeRef,
+            text: *const std::ffi::c_char,
+            encoding: u32,
+        ) -> CFTypeRef;
+        fn CFDictionaryGetValue(dict: CFTypeRef, key: CFTypeRef) -> CFTypeRef;
+        fn CFBooleanGetValue(boolean: CFTypeRef) -> u8;
+        fn CFGetTypeID(value: CFTypeRef) -> usize;
+        fn CFBooleanGetTypeID() -> usize;
+        fn CFRelease(value: CFTypeRef);
+    }
+    const UTF8: u32 = 0x0800_0100;
+    unsafe {
+        let session = CGSessionCopyCurrentDictionary();
+        if session.is_null() {
+            return false;
+        }
+        let key =
+            CFStringCreateWithCString(std::ptr::null(), c"CGSSessionScreenIsLocked".as_ptr(), UTF8);
+        let locked = !key.is_null() && {
+            let value = CFDictionaryGetValue(session, key);
+            !value.is_null()
+                && CFGetTypeID(value) == CFBooleanGetTypeID()
+                && CFBooleanGetValue(value) != 0
+        };
+        if !key.is_null() {
+            CFRelease(key);
+        }
+        CFRelease(session);
+        locked
+    }
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
 fn session_locked() -> bool {
     false
 }

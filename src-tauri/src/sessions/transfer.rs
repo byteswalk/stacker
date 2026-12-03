@@ -472,11 +472,7 @@ fn select_rows(
     let Ok(mut statement) = conn.prepare(&sql) else {
         return Vec::new();
     };
-    let names: Vec<String> = statement
-        .column_names()
-        .iter()
-        .map(|n| n.to_string())
-        .collect();
+    let names: Vec<String> = statement.column_names().map(|n| n.to_string()).collect();
     statement
         .query_map(rusqlite::params_from_iter(ids.iter()), |row| {
             Ok(row_json(row, &names))
@@ -831,6 +827,18 @@ fn entry_to(archive: &mut zip::ZipArchive<File>, entry: &str, dest: &Path) -> Re
     Ok(())
 }
 
+/// A session id from a package names a file and a folder here, so it must be one plain name:
+/// no separators, drive colons or dots that climb, nothing but what real ids are made of.
+fn valid_session_id(id: &str) -> bool {
+    !id.is_empty()
+        && id != "."
+        && id != ".."
+        && id.len() <= 128
+        && id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+}
+
 /// A relative path from a package, kept inside the folder it is meant for.
 fn safe_join(base: &Path, relative: &str) -> Option<PathBuf> {
     let mut out = base.to_path_buf();
@@ -1147,8 +1155,9 @@ pub fn import(
         let to = PathBuf::from(plain(&target.to));
         let names: Vec<String> = archive
             .file_names()
+            .filter_map(Result::ok)
             .filter(|name| name.starts_with(&project.entry_prefix))
-            .map(str::to_string)
+            .map(|name| name.into_owned())
             .collect();
         for (i, name) in names.iter().enumerate() {
             if i % 50 == 0 {
@@ -1201,6 +1210,9 @@ pub fn import(
         }
         for (n, session) in codex.iter().enumerate() {
             progress("codex", n as u64, codex.len() as u64);
+            if !valid_session_id(&session.id) {
+                continue;
+            }
             if codex_present(Some(&conn), &session.id) {
                 result.present.push(session.title.clone());
                 continue;
@@ -1348,6 +1360,9 @@ pub fn import(
         }
         for (n, session) in claude.iter().enumerate() {
             progress("claude", n as u64, claude.len() as u64);
+            if !valid_session_id(&session.id) {
+                continue;
+            }
             if claude_present(&claude_root, &session.id) {
                 result.present.push(session.title.clone());
                 continue;
@@ -1363,6 +1378,9 @@ pub fn import(
                 let Some(dest) = safe_join(&base, &file.relative) else {
                     continue;
                 };
+                if !dest.starts_with(&folder) {
+                    continue;
+                }
                 if dest.exists() {
                     continue;
                 }
@@ -1393,6 +1411,26 @@ pub fn import(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_package_session_id_must_be_one_plain_name() {
+        assert!(valid_session_id("0b6c2f4e-9a1d-4c3b-8e7f-1a2b3c4d5e6f"));
+        assert!(valid_session_id("rollout-2026-01-01_abc"));
+        for bad in [
+            "",
+            ".",
+            "..",
+            "../../outside",
+            r"..\outside",
+            r"C:\Users\x\Startup",
+            "/home/x/.ssh",
+            "a/b",
+            "id;rm -rf ~",
+            "id\n",
+        ] {
+            assert!(!valid_session_id(bad), "{bad:?}");
+        }
+    }
 
     fn moves(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
         pairs

@@ -32,17 +32,17 @@ fn parse(raw: &str) -> Result<Settings, String> {
             Event::Start(ref tag) | Event::Empty(ref tag) => {
                 let empty = matches!(event, Event::Empty(_));
                 if depth == 0 {
-                    if root_seen || tag.local_name().as_ref() != b"settings" {
+                    if root_seen || tag.local_name().as_ref() != "settings" {
                         return Err("Expected a single settings root element".into());
                     }
                     root_seen = true;
-                    settings.root_name = String::from_utf8_lossy(tag.name().as_ref()).into_owned();
+                    settings.root_name = tag.name().as_ref().to_string();
                     if empty {
                         settings.empty_root = Some(start..end);
                     }
                 } else if repository_start.is_some() {
                     return Err("localRepository must contain a path, not nested elements".into());
-                } else if depth == 1 && tag.local_name().as_ref() == b"localRepository" {
+                } else if depth == 1 && tag.local_name().as_ref() == "localRepository" {
                     if settings.repository.is_some() {
                         return Err("Duplicate localRepository elements".into());
                     }
@@ -73,9 +73,9 @@ fn parse(raw: &str) -> Result<Settings, String> {
                 depth -= 1;
             }
             Event::Text(text) => {
-                let text = text.decode().map_err(|error| error.to_string())?;
+                let text: &str = text.as_ref();
                 if repository_start.is_some() {
-                    settings.repository.as_mut().unwrap().value.push_str(&text);
+                    settings.repository.as_mut().unwrap().value.push_str(text);
                 } else if depth == 0 && !text.trim().is_empty() {
                     return Err("Unexpected text outside settings".into());
                 }
@@ -86,10 +86,10 @@ fn parse(raw: &str) -> Result<Settings, String> {
                     .as_mut()
                     .unwrap()
                     .value
-                    .push_str(&text.decode().map_err(|error| error.to_string())?);
+                    .push_str(text.as_ref());
             }
             Event::GeneralRef(entity) if repository_start.is_some() => {
-                let entity = format!("&{};", entity.decode().map_err(|error| error.to_string())?);
+                let entity = format!("&{};", AsRef::<str>::as_ref(&entity));
                 settings.repository.as_mut().unwrap().value.push_str(
                     &quick_xml::escape::unescape(&entity).map_err(|error| error.to_string())?,
                 );

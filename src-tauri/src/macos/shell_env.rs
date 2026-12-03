@@ -32,7 +32,11 @@ fn login_shell() -> String {
 /// `.zshrc` runs too. `remove` names variables this process must not hand down, so the
 /// answer comes from the shell's own files and not from Stacker's environment.
 fn ask_login_shell(name: &str, remove: &[&str], wait: Duration) -> Option<String> {
-    let mut command = Command::new(login_shell());
+    ask_shell(&login_shell(), name, remove, wait)
+}
+
+fn ask_shell(shell: &str, name: &str, remove: &[&str], wait: Duration) -> Option<String> {
+    let mut command = Command::new(shell);
     command
         .args(["-l", "-i", "-c"])
         // printenv, not "$PATH": fish expands that to words, not a colon-separated list.
@@ -47,6 +51,15 @@ fn ask_login_shell(name: &str, remove: &[&str], wait: Duration) -> Option<String
     }
     let mut child = command.spawn().ok()?;
     let started = Instant::now();
+    // Read while the shell runs: a profile that prints more than the pipe holds would
+    // otherwise block on its write and never exit.
+    let mut stdout = child.stdout.take()?;
+    let (sender, received) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut output = String::new();
+        let _ = stdout.read_to_string(&mut output);
+        let _ = sender.send(output);
+    });
     loop {
         match child.try_wait() {
             Ok(Some(_)) => break,
@@ -59,8 +72,12 @@ fn ask_login_shell(name: &str, remove: &[&str], wait: Duration) -> Option<String
             }
         }
     }
-    let mut output = String::new();
-    child.stdout.take()?.read_to_string(&mut output).ok()?;
+    // Something the profile started in the background can hold the pipe open after the
+    // shell is gone; the answer is then whatever came before the wait ran out.
+    let left = wait
+        .saturating_sub(started.elapsed())
+        .max(Duration::from_millis(500));
+    let output = received.recv_timeout(left).ok()?;
     between_marks(&output)
 }
 
@@ -167,6 +184,25 @@ fn sets_proxy(line: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_profile_that_prints_more_than_the_pipe_holds_still_answers() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let shell = dir.path().join("loud-shell");
+        std::fs::write(
+            &shell,
+            format!(
+                "#!/bin/sh\nhead -c 131072 /dev/zero | tr '\\0' a\nprintf '{MARK}/x/bin{MARK}'\n"
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&shell, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let started = Instant::now();
+        let answer = ask_shell(&shell.to_string_lossy(), "PATH", &[], WAIT);
+        assert_eq!(answer.as_deref(), Some("/x/bin"));
+        assert!(started.elapsed() < Duration::from_secs(2));
+    }
 
     #[test]
     fn only_the_marked_path_is_taken() {

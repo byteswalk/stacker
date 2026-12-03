@@ -159,6 +159,20 @@ pub async fn vault_copy(id: String, field: String) -> Result<(), String> {
     blocking(move || clipboard::copy_secret(&vault().reveal(&id, &field)?)).await
 }
 
+/// A secret the editor holds (typed, pasted, or read in) goes through the same clipboard as
+/// a saved one: kept out of clipboard history and cleared after 30 seconds or on lock.
+#[tauri::command]
+pub async fn vault_copy_text(text: String) -> Result<(), String> {
+    let text = Zeroizing::new(text);
+    blocking(move || {
+        if vault().status().state != "unlocked" {
+            return Err(super::errors::LOCKED.into());
+        }
+        clipboard::copy_secret(&text)
+    })
+    .await
+}
+
 #[tauri::command]
 pub async fn vault_history(id: String) -> Result<Vec<HistoryView>, String> {
     blocking(move || vault().history(&id)).await

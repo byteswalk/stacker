@@ -49,11 +49,41 @@ pub(crate) fn system_roots() -> Vec<PathBuf> {
     .collect()
 }
 
+/// Lower-case, backslash-separated, without a `\\?\` prefix and with `.` and `..` folded
+/// away, so the same place always compares the same however it was written.
 fn normalized(path: &Path) -> String {
-    path.to_string_lossy()
-        .replace('/', "\\")
-        .trim_end_matches('\\')
-        .to_lowercase()
+    let text = path.to_string_lossy().replace('/', "\\");
+    let text = match text.strip_prefix(r"\\?\") {
+        Some(rest) => match rest.strip_prefix(r"UNC\") {
+            Some(share) => format!(r"\\{share}"),
+            None => rest.to_string(),
+        },
+        None => text,
+    };
+    let mut parts: Vec<&str> = Vec::new();
+    for part in text.split('\\') {
+        match part {
+            // Leading empty parts keep a `\\server` or a root `\` intact.
+            "" if parts.iter().all(|p| p.is_empty()) => parts.push(part),
+            "" | "." => {}
+            ".." => {
+                if parts
+                    .last()
+                    .is_some_and(|p| !p.is_empty() && !p.ends_with(':'))
+                {
+                    parts.pop();
+                }
+            }
+            _ => parts.push(part),
+        }
+    }
+    parts.join("\\").trim_end_matches('\\').to_lowercase()
+}
+
+/// Whether the place a path really leads to, once links in it are followed, is protected:
+/// a junction in a parent folder can point an innocent-looking path into Windows.
+fn really_protected(path: &Path, roots: &[PathBuf]) -> bool {
+    std::fs::canonicalize(path).is_ok_and(|real| is_protected_with(&real, roots))
 }
 
 /// Under Windows, a program's install folder, or a volume's own bookkeeping folders.
@@ -89,7 +119,7 @@ fn remove_one(
         path: file.path.clone(),
         reason: reason.to_string(),
     };
-    if is_protected_with(path, roots) {
+    if is_protected_with(path, roots) || really_protected(path, roots) {
         return Err(fail("protected"));
     }
     let meta = std::fs::symlink_metadata(path).map_err(|_| fail("missing"))?;
@@ -214,11 +244,15 @@ fn remove_folder(
         reason: reason.to_string(),
     };
     let folder = Path::new(path);
-    if folder_off_limits(folder, roots, home) {
+    if folder_off_limits(folder, roots, home)
+        || std::fs::canonicalize(folder).is_ok_and(|real| folder_off_limits(&real, roots, home))
+    {
         return Err(fail("protected"));
     }
     let meta = std::fs::symlink_metadata(folder).map_err(|_| fail("missing"))?;
-    if !meta.is_dir() {
+    // A link or other reparse point (a junction, a cloud placeholder) is not the folder the
+    // scan measured; removing through it is not what was asked.
+    if !meta.is_dir() || super::walker::is_link_or_reparse_point(&meta) {
         return Err(fail("changed"));
     }
     if permanent {
@@ -322,6 +356,55 @@ pub async fn space_recycle_files(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn climbing_dots_and_verbatim_prefixes_do_not_hide_a_protected_path() {
+        let roots = vec![PathBuf::from(r"C:\Windows")];
+        for path in [
+            r"C:\Users\me\..\..\Windows\test.dll",
+            r"\\?\C:\Windows\test.dll",
+            r"C:\Windows\.\System32\x.dll",
+            r"C:/Users/me/../../Windows/x.dll",
+        ] {
+            assert!(is_protected_with(Path::new(path), &roots), "{path}");
+        }
+        assert!(!is_protected_with(
+            Path::new(r"C:\Users\me\Windows\x.dll"),
+            &roots
+        ));
+        assert_eq!(
+            normalized(Path::new(r"\\?\UNC\srv\share\a")),
+            r"\\srv\share\a"
+        );
+        assert_eq!(normalized(Path::new(r"C:\..\..\x")), r"c:\x");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_junction_in_a_parent_cannot_lead_into_a_protected_folder() {
+        let protected = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        std::fs::write(protected.path().join("x.dll"), b"x").unwrap();
+        let link = outside.path().join("link");
+        let made = std::process::Command::new("cmd")
+            .args(["/c", "mklink", "/J"])
+            .arg(&link)
+            .arg(protected.path())
+            .output()
+            .unwrap();
+        assert!(made.status.success());
+        let roots = vec![std::fs::canonicalize(protected.path()).unwrap()];
+        let file = FileToRemove {
+            path: link.join("x.dll").to_string_lossy().into_owned(),
+            bytes: 1,
+        };
+        assert_eq!(
+            remove_one(&file, &roots, true).unwrap_err().reason,
+            "protected"
+        );
+        assert!(protected.path().join("x.dll").exists());
+        let _ = std::fs::remove_dir(&link);
+    }
 
     #[test]
     fn the_users_own_folders_are_never_removed_whole() {

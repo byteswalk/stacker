@@ -223,6 +223,7 @@ pub(crate) fn extract_zip(zip_path: &Path, dest: &Path, strip_top: bool) -> Resu
             .by_index(0)
             .map_err(|e| e.to_string())?
             .name()
+            .map_err(|e| e.to_string())?
             .to_string();
         n.find('/').map(|i| n[..=i].to_string()).unwrap_or_default()
     } else {
@@ -231,7 +232,7 @@ pub(crate) fn extract_zip(zip_path: &Path, dest: &Path, strip_top: bool) -> Resu
     fs::create_dir_all(dest).ok();
     for i in 0..ar.len() {
         let mut f = ar.by_index(i).map_err(|e| e.to_string())?;
-        let name = f.name().replace('\\', "/");
+        let name = f.name().map_err(|e| e.to_string())?.replace('\\', "/");
         if name.contains("..") {
             continue;
         } // 防 zip-slip
@@ -915,10 +916,10 @@ fn launch_shell_titled(
                     "stacker-verify-{}.cmd",
                     chrono::Local::now().format("%Y%m%d%H%M%S%3f")
                 ));
+                let title = cmd_echo_escape(&cmd_text(title));
                 let body = format!(
                     "@echo off\r\n\
                      title {title}\r\n\
-                     cd /d \"{cwd}\"\r\n\
                      {command}\r\n\
                      echo.\r\n\
                      echo Verification finished. You can continue using this shell.\r\n\
@@ -928,14 +929,11 @@ fn launch_shell_titled(
                 let script_arg = script.to_string_lossy().into_owned();
                 c.args(["/c", "start", "", &script_arg]);
             } else {
-                c.args([
-                    "/c",
-                    "start",
-                    "",
-                    "cmd.exe",
-                    "/k",
-                    &format!("cd /d \"{cwd}\""),
-                ]);
+                c.args(["/c", "start", "", "cmd.exe", "/k"]);
+            }
+            // The folder is the window's working directory, never text cmd parses.
+            if !cwd.is_empty() {
+                c.current_dir(cwd);
             }
         }
         "gitbash" => {
@@ -1256,46 +1254,62 @@ pub(crate) fn open_scoped_shell_with_intro(
             command.spawn().map_err(|e| e.to_string())?;
         }
         "cmd" => {
-            let mut setup = environment
-                .iter()
-                .map(|(key, value)| format!("set \"{key}={value}\""))
-                .collect::<Vec<_>>();
-            setup.push(format!("title {title}"));
-            setup.push(format!("cd /d \"{cwd}\""));
+            // The variables and the folder reach the window through its environment and
+            // working directory; only the cmd-safe title and intro go on its command line.
+            let title = cmd_text(title);
+            let mut setup = vec![format!("title {}", cmd_echo_escape(&title))];
             for line in intro_lines {
-                setup.push(format!("echo {}", cmd_echo_escape(line)));
+                setup.push(format!("echo {}", cmd_echo_escape(&cmd_text(line))));
             }
             if !intro_lines.is_empty() {
                 setup.push("echo.".into());
             }
             let mut command = std::process::Command::new("cmd.exe");
-            command.args(["/c", "start", title, "cmd.exe", "/k", &setup.join(" && ")]);
+            command.args(["/c", "start", &title, "cmd.exe", "/k", &setup.join(" && ")]);
+            command.current_dir(&cwd);
             apply_fresh_env_to_command(&mut command);
+            command.envs(environment.iter().map(|(k, v)| (k, v)));
             command.spawn().map_err(|e| e.to_string())?;
         }
         "gitbash" => {
             let git_bash = git_bash().ok_or("未找到 Git Bash（git-bash.exe）。")?;
-            let mut setup = environment
-                .iter()
-                .map(|(key, value)| format!("export {key}='{}'", value.replace('\'', "'\\''")))
-                .collect::<Vec<_>>();
-            setup.push(format!("cd '{}'", cwd.replace('\'', "'\\''")));
-            setup.push(format!("printf '\\033]0;{}\\007'", title.replace('\'', "")));
-            for line in intro_lines {
-                setup.push(format!("echo '{}'", line.replace('\'', "'\\''")));
-            }
+            // Values travel in the environment; the bash line itself is fixed text, so
+            // nothing from outside is parsed by cmd or bash.
+            let mut setup = vec![
+                "cd \"$STACKER_SHELL_CWD\"".to_string(),
+                "printf '\\033]0;%s\\007' \"$STACKER_SHELL_TITLE\"".to_string(),
+            ];
             if !intro_lines.is_empty() {
-                setup.push("echo".into());
+                setup.push("printf '%s\\n\\n' \"$STACKER_SHELL_INTRO\"".into());
             }
+            setup.push("unset STACKER_SHELL_CWD STACKER_SHELL_TITLE STACKER_SHELL_INTRO".into());
             setup.push("exec bash -i".into());
             let mut command = std::process::Command::new("cmd.exe");
-            command.args(["/c", "start", title, &git_bash, "-lc", &setup.join("; ")]);
+            command.args([
+                "/c",
+                "start",
+                &cmd_text(title),
+                &git_bash,
+                "-lc",
+                &setup.join("; "),
+            ]);
+            command.current_dir(&cwd);
             apply_fresh_env_to_command(&mut command);
+            command.envs(environment.iter().map(|(k, v)| (k, v)));
+            command.env("STACKER_SHELL_CWD", &cwd);
+            command.env("STACKER_SHELL_TITLE", title);
+            command.env("STACKER_SHELL_INTRO", intro_lines.join("\n"));
             command.spawn().map_err(|e| e.to_string())?;
         }
         _ => return Err("不支持的终端类型。".into()),
     }
     Ok(())
+}
+
+/// Text for a cmd command line with what cmd cannot carry safely taken out: quotes, which
+/// would end the quoted argument, and percent signs, which expand variables.
+fn cmd_text(value: &str) -> String {
+    value.chars().filter(|c| !matches!(c, '"' | '%')).collect()
 }
 
 fn cmd_echo_escape(value: &str) -> String {
@@ -1757,6 +1771,12 @@ mod tests {
     use std::io::{Read, Write};
     use std::net::TcpListener;
     use std::time::Duration;
+
+    #[test]
+    fn cmd_text_cannot_end_the_argument_or_expand_variables() {
+        let title = super::cmd_echo_escape(&super::cmd_text(r#"x"&calc&rem %PATH% R&D"#));
+        assert_eq!(title, "x^&calc^&rem PATH R^&D");
+    }
 
     #[test]
     fn shell_launch_commands_allow_plain_subcommands_only() {

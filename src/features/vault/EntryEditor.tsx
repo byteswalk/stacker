@@ -127,12 +127,16 @@ export function EntryEditor({ entry, onSaved, onClose }: { entry: EntryView | nu
     } catch (error) { toast(vaultError(error), "err"); }
   }
 
-  // A saved value nobody has read is copied by the backend, the way the details copy it;
-  // what is in the box (typed, pasted, or read in) is copied as it is.
+  // A saved value nobody has read is copied by the backend, the way the details copy it; a
+  // secret in the box goes through the backend's clipboard too (no history, cleared after
+  // 30 seconds); anything else is copied as it is.
   async function copyField(field: DraftField) {
     try {
       if (field.saved && field.original === null && field.value === "" && draft.id && field.previousName) {
         await vaultApi.copy(draft.id, field.previousName);
+        toast("已复制，30 秒后自动清除剪贴板。", "ok");
+      } else if (field.secret) {
+        await vaultApi.copyText(field.value);
         toast("已复制，30 秒后自动清除剪贴板。", "ok");
       } else {
         await navigator.clipboard.writeText(field.value);

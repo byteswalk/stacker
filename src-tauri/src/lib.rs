@@ -140,15 +140,15 @@ pub fn run() {
         std::process::exit(code);
     }
 
-    if let Some((file, token)) = space_analysis::elevated::helper_arg() {
+    if let Some((file, token, digest)) = space_analysis::elevated::helper_arg() {
         std::process::exit(space_analysis::elevated::run_helper_from_file(
-            &file, &token,
+            &file, &token, &digest,
         ));
     }
 
     // 提权实例：写完 HKLM 系统级环境变量就退出，不起 GUI
-    if let Some((file, token)) = winadmin::syssetenv_arg() {
-        std::process::exit(winadmin::apply_from_file(&file, &token));
+    if let Some((file, token, digest)) = winadmin::syssetenv_arg() {
+        std::process::exit(winadmin::apply_from_file(&file, &token, &digest));
     }
 
     let app = tauri::Builder::default()
@@ -606,6 +606,7 @@ pub fn run() {
             vault::commands::vault_save,
             vault::commands::vault_reveal,
             vault::commands::vault_copy,
+            vault::commands::vault_copy_text,
             vault::commands::vault_history,
             vault::commands::vault_history_reveal,
             vault::commands::vault_history_copy,

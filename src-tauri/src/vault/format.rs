@@ -152,7 +152,7 @@ pub(crate) fn write(
     let tmp = path.with_extension("skv.tmp");
     {
         use std::io::Write;
-        let mut file = std::fs::File::create(&tmp).map_err(|_| IO.to_string())?;
+        let mut file = create_private(&tmp).map_err(|_| IO.to_string())?;
         file.write_all(bytes).map_err(|_| IO.to_string())?;
         file.sync_all().map_err(|_| IO.to_string())?;
     }
@@ -194,9 +194,27 @@ pub(crate) fn write_rekeyed(
     Ok(snapshot_of(bytes))
 }
 
+/// A new file only its owner can read: the vault and the recovery key are nobody else's
+/// business on a shared Mac. Windows files take their folder's owner-only permissions.
+pub(crate) fn create_private(path: &Path) -> std::io::Result<std::fs::File> {
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+        options.mode(0o600);
+        let file = options.open(path)?;
+        // An existing file keeps its old mode through open; set it either way.
+        file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+        return Ok(file);
+    }
+    #[allow(unreachable_code)]
+    options.open(path)
+}
+
 fn stage(tmp: &Path, bytes: &[u8]) -> Result<(), String> {
     use std::io::Write;
-    let mut file = std::fs::File::create(tmp).map_err(|_| IO.to_string())?;
+    let mut file = create_private(tmp).map_err(|_| IO.to_string())?;
     file.write_all(bytes).map_err(|_| IO.to_string())?;
     file.sync_all().map_err(|_| IO.to_string())
 }
@@ -205,6 +223,20 @@ fn stage(tmp: &Path, bytes: &[u8]) -> Result<(), String> {
 mod tests {
     use super::*;
     use crate::vault::crypto::{self, KdfParams};
+
+    #[cfg(unix)]
+    #[test]
+    fn the_vault_and_its_backup_are_owner_only() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("vault.skv");
+        write(&path, b"one", None).unwrap();
+        write_rekeyed(&path, b"two", None).unwrap();
+        for file in [path.clone(), backup_path(&path)] {
+            let mode = std::fs::metadata(&file).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600, "{}", file.display());
+        }
+    }
 
     fn header_for(dek: &[u8; 32]) -> Header {
         Header {
