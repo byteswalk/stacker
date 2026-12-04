@@ -3,11 +3,21 @@ import { useI18n } from "../../i18n";
 import { Modal } from "../../ui";
 import { formatSpaceBytes as bytes } from "../space-analysis/components/SpaceOverview";
 import { executeLeftovers, leftoversJob, previewLeftovers } from "./api";
-import { errorMessage, type CleanupJob, type LeftoverPreview } from "./types";
+import { errorMessage, type CleanupJob, type LeftoverPreview, type SpaceReport } from "./types";
 
 const STATE: Record<string, string> = { verifying: "正在复核", running: "正在清理", completed: "已完成", failed: "部分失败" };
 
-export function LeftoversDialog({ ids, onClose }: { ids: string[]; onClose: (changed: boolean) => void }) {
+/** The sessions that use the project an item belongs to: up to 3 titles, then a count. */
+function affected(report: SpaceReport | undefined, id: string, t: (s: string) => string): string {
+  const project = report?.shared.find((p) => p.items.some((i) => i.id === id));
+  if (!project || !report) return "";
+  const titles = project.sessions.map((sid) => report.sessions.find((s) => s.id === sid)?.title).filter((x): x is string => !!x);
+  if (!titles.length) return "";
+  const shown = titles.slice(0, 3).join("、");
+  return titles.length > 3 ? `${shown} ${t("等 {n} 个会话").replace("{n}", String(titles.length))}` : shown;
+}
+
+export function LeftoversDialog({ ids, onClose, report }: { ids: string[]; onClose: (changed: boolean) => void; report?: SpaceReport }) {
   const { tr: t } = useI18n();
   const [preview, setPreview] = useState<LeftoverPreview | null>(null);
   const [job, setJob] = useState<CleanupJob | null>(null);
@@ -45,10 +55,13 @@ export function LeftoversDialog({ ids, onClose }: { ids: string[]; onClose: (cha
         {!preview && !error && <p className="session-note"><i className="ti ti-loader spin" /> {t("正在核对所选项…")}</p>}
         {preview && <>
           <p className="session-impact">{t("将清理")} <b>{preview.items.length}</b> {t("项")} · {t("可释放")} <b>{bytes(preview.bytes)}</b></p>
-          <div className="session-results">{preview.items.map((i) => <div key={i.id}><span title={i.path}>{t(i.label)}</span><small>{bytes(i.bytes)}</small></div>)}</div>
+          <div className="session-results">{preview.items.map((i) => {
+            const who = affected(report, i.id, t);
+            return <div key={i.id}><span title={i.path}>{t(i.label)}<small>{t(i.kind === "images" ? "压缩截图" : "删除")}{who && <> · {t("会影响：")}{who}</>}</small></span><small>{bytes(i.bytes)}</small></div>;
+          })}</div>
           {!!preview.blocked.length && <div className="session-blocked">
             <b>{t("以下项目不会清理")} ({preview.blocked.length})</b>
-            {preview.blocked.map((i) => <div key={i.id}><span>{t(i.label)}</span><small>{t(i.blocked ?? "")}</small></div>)}
+            {preview.blocked.map((i) => <div key={i.id}><span>{t(i.label)}</span><small>{t(errorMessage(i.blocked ?? ""))}</small></div>)}
           </div>}
           <p className="session-note">{t("编译产物、依赖和临时目录会永久删除，需要时重新编译或安装即可恢复。清理前会重新查找一遍，大小变了或有程序在用就停下。")}</p>
           {slimming && <p className="session-note">{t("截图瘦身会改写会话记录：截图换成 1 像素小图，文字全部保留；客户端正在写的记录会跳过。")}</p>}

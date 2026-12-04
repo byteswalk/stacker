@@ -3773,4 +3773,7 @@ export const GENERATED_EN: Record<string, string> = {
   "把截图缩小到模型实际接收的尺寸，格式不变、文字全留，照样能查看和续聊。": "Shrinks screenshots to the size the model actually receives. Format and text stay, and the session can still be viewed and resumed.",
   "检查点": "Checkpoints",
   "用于回退文件改动的快照；删除后这个会话不能再回退，但仍可查看和续聊。": "Snapshots used to roll back file changes. After deleting them the session can no longer roll back, but can still be viewed and resumed.",
+  "等 {n} 个会话": "and {n} more sessions",
+  "压缩截图": "Compress screenshots",
+  "会影响：": "Affects: ",
 };

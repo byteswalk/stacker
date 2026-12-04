@@ -38,3 +38,20 @@ export function selectedBytes(report: SpaceReport, ids: Set<string>): number {
   }
   return n;
 }
+
+export const PROTECTED = "spaceAnalysis.cleanup.reason.protected";
+
+/** What a card's checkbox ticks: the rules' picks, else every item that is free, not held back by AI
+ *  and not an old release (those are ticked one by one in the sheet). */
+export function cardTargets(items: LeftoverItem[], verdicts: AiVerdict[]): string[] {
+  const picks = cardTicks(items, verdicts);
+  if (picks.length) return picks;
+  const kept = new Set(verdicts.filter((v) => v.keep).map((v) => v.id));
+  return items.filter((i) => !i.blocked && !kept.has(i.id) && i.kind !== "releases").map((i) => i.id);
+}
+
+/** Checkbox state of a card: all, some or none of its targets selected. */
+export function cardCheck(targets: string[], picked: Set<string>): "all" | "some" | "none" {
+  const n = targets.filter((id) => picked.has(id)).length;
+  return n === 0 ? "none" : n === targets.length ? "all" : "some";
+}

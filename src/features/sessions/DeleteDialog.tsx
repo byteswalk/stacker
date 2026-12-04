@@ -61,7 +61,7 @@ export function DeleteDialog({ ids, onClose, note }: { ids: string[]; onClose: (
 
   return <Modal wide title={t("删除会话")} icon="ti-trash" onClose={running ? undefined : () => onClose(!!job)} footer={footer}>
     {!job ? <div className="session-delete">
-      {note && <p className="session-note"><i className="ti ti-info-circle" /> {note}</p>}
+      {note && mode === "slim_export" && <p className="session-note"><i className="ti ti-info-circle" /> {note}</p>}
       <div className="session-modes" role="radiogroup">
         {MODES.map((m) => <label key={m.value} className={`session-mode ${mode === m.value ? "on" : ""}`}>
           <input type="radio" name="delete-mode" checked={mode === m.value} onChange={() => setMode(m.value)} />

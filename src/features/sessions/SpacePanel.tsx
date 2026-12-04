@@ -10,7 +10,7 @@ import { SessionCard } from "./space/SessionCard";
 import { SharedCard } from "./space/SharedCard";
 import { SpaceOverview } from "./space/SpaceOverview";
 import { SpaceSettings } from "./space/SpaceSettings";
-import { cardTicks, related, selectedBytes } from "./spaceView";
+import { cardTargets, related, selectedBytes } from "./spaceView";
 import { errorMessage, type AiVerdict, type LeftoverItem, type SessionSpace, type SpaceReport } from "./types";
 
 const FIRST = 12;
@@ -55,10 +55,12 @@ export function SpacePanel() {
   }, [report, agent, sort, sharedBytes]);
   const sessions = useMemo(() => (report?.sessions ?? []).filter((s) => !agent || s.agent === agent), [report, agent]);
 
-  const togglePick = (ids: string[]) => setPicked((now) => {
+  // Unchecked or dashed: select the card's targets. Checked: clear everything of the card, releases included.
+  const tickCard = (items: LeftoverItem[]) => setPicked((now) => {
     const next = new Set(now);
-    const all = ids.length > 0 && ids.every((id) => next.has(id));
-    ids.forEach((id) => (all ? next.delete(id) : next.add(id)));
+    const targets = cardTargets(items, verdicts);
+    if (targets.length > 0 && targets.every((id) => next.has(id))) items.forEach((i) => next.delete(i.id));
+    else targets.forEach((id) => next.add(id));
     return next;
   });
   const toggleOne = (id: string) => setPicked((now) => { const next = new Set(now); if (next.has(id)) next.delete(id); else next.add(id); return next; });
@@ -98,11 +100,9 @@ export function SpacePanel() {
     <div className="sp-label"><b>{tr("共用空间")}</b><small>{tr("构建产物和依赖 · 清理一次，所有用到它的会话一起释放")}</small></div>
     <div className="sp-grid three">
       {(showAll.shared ? shared : shared.slice(0, FIRST)).map((p) => {
-        const ticks = cardTicks(p.items, verdicts);
-        return <SharedCard key={p.key} card={p} state={stateOf(`shared:${p.key}`)} verdicts={verdicts}
-          ticked={ticks.length > 0 && ticks.every((id) => picked.has(id))}
+        return <SharedCard key={p.key} card={p} state={stateOf(`shared:${p.key}`)} verdicts={verdicts} picked={picked}
           onFocus={() => setFocus((f) => (f === `shared:${p.key}` ? null : `shared:${p.key}`))}
-          onTick={() => togglePick(ticks)} onOpen={() => setSheet({ title: p.name, items: p.items })} />;
+          onTick={() => tickCard(p.items)} onOpen={() => setSheet({ title: p.name, items: p.items })} />;
       })}
     </div>
     {shared.length > FIRST && !showAll.shared && <button className="gh sm sp-all" onClick={() => setShowAll((s) => ({ ...s, shared: true }))}>{tr("显示全部")} ({shared.length})</button>}
@@ -110,12 +110,10 @@ export function SpacePanel() {
     <div className="sp-label"><b>{tr("会话")}</b><small>{tr("点一张卡片，看它用到了哪些共用空间")}</small></div>
     <div className="sp-grid two">
       {(showAll.sessions ? sessions : sessions.slice(0, FIRST)).map((s) => {
-        const ticks = cardTicks(s.items, verdicts);
-        return <SessionCard key={s.id} card={s} state={stateOf(`session:${s.id}`)}
+        return <SessionCard key={s.id} card={s} state={stateOf(`session:${s.id}`)} picked={picked} verdicts={verdicts}
           sharedBytes={s.shared.reduce((n, k) => n + (sharedBytes.get(k) ?? 0), 0)}
-          ticked={ticks.length > 0 && ticks.every((id) => picked.has(id))}
           onFocus={() => setFocus((f) => (f === `session:${s.id}` ? null : `session:${s.id}`))}
-          onTick={() => togglePick(ticks.length ? ticks : s.items.filter((i) => !i.blocked).map((i) => i.id))}
+          onTick={() => tickCard(s.items)}
           onOpen={() => setSheet({ title: s.title, items: s.items })} onArchive={() => setArchiving(s)} />;
       })}
     </div>
@@ -129,7 +127,7 @@ export function SpacePanel() {
     </div>
 
     {sheet && <ItemSheet title={sheet.title} items={sheet.items} picked={picked} verdicts={verdicts} onToggle={toggleOne} onClose={() => setSheet(null)} />}
-    {cleaning && <LeftoversDialog ids={cleaning} onClose={(changed) => { setCleaning(null); if (changed) { setPicked(new Set()); void load(true); } }} />}
+    {cleaning && <LeftoversDialog ids={cleaning} report={report} onClose={(changed) => { setCleaning(null); if (changed) { setPicked(new Set()); void load(true); } }} />}
     {archiving && <DeleteDialog ids={[archiving.id]} note={archiving.images > 0 ? tr("这个会话含 {n} 张截图，存档只保留文字，截图不保留。").replace("{n}", String(archiving.images)) : undefined}
       onClose={(changed) => { setArchiving(null); if (changed) void load(true); }} />}
     {settings && <SpaceSettings settings={report.settings} onSaved={() => void load(true)} onClose={() => setSettings(false)} />}

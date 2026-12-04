@@ -54,4 +54,36 @@ describe("SpacePanel", () => {
     expect(card.textContent).toContain("仅供查看");
     expect(card.querySelector(".sp-more")).toBeNull();
   });
+
+  it("ticks a card fully, shows it dashed when partly picked, and never auto-ticks releases", async () => {
+    const withReleases: SpaceReport = { ...report, shared: [{ ...report.shared[0], items: [...report.shared[0].items,
+      { id: "k|Releases|old", kind: "releases", label: "旧发布版本 v1", explain: "", path: "E:\w\datluma\rel", bytes: 2 ** 30, files: 1, recommended: false, blocked: null }] }] };
+    vi.mocked(invoke).mockImplementation(async (command: string) => (command === "leftovers_scan" ? withReleases : null));
+    await act(async () => { root.render(<SpacePanel key="again" />); });
+    const box = () => host.querySelector<HTMLInputElement>("input[type=checkbox][aria-label=datluma]")!;
+    await act(async () => { box().click(); });
+    expect(box().checked).toBe(true);
+    expect(host.textContent).toContain("已选 1 项");
+    await act(async () => { box().click(); });
+    expect(box().checked).toBe(false);
+    expect(host.textContent).toContain("还没选");
+  });
+
+  it("marks a card in use yellow and a fully protected card with a lock, both unticked", async () => {
+    const locked: SpaceReport = { ...report,
+      shared: [
+        { ...report.shared[0], key: "busy", name: "busy", inUse: true },
+        { ...report.shared[0], key: "safe", name: "safe", items: [{ ...report.shared[0].items[0], id: "s|Build|t", blocked: "spaceAnalysis.cleanup.reason.protected" }] },
+      ],
+      sessions: [{ ...report.sessions[0], inUse: true }] };
+    vi.mocked(invoke).mockImplementation(async (command: string) => (command === "leftovers_scan" ? locked : null));
+    await act(async () => { root.render(<SpacePanel key="locks" />); });
+    const card = (name: string) => [...host.querySelectorAll<HTMLElement>(".sp-card")].find((c) => c.querySelector("header b")?.textContent === name)!;
+    expect(card("busy").classList.contains("inuse")).toBe(true);
+    expect(card("busy").querySelector<HTMLInputElement>("input")!.disabled).toBe(true);
+    expect(card("safe").querySelector(".ti-lock.sp-lock")).toBeTruthy();
+    expect(card("safe").querySelector<HTMLInputElement>("input")!.disabled).toBe(true);
+    expect(card("交接文档").classList.contains("inuse")).toBe(true);
+  });
 });
+

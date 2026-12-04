@@ -1,26 +1,29 @@
 import { useI18n } from "../../../i18n";
 import { formatSpaceBytes as bytes } from "../../space-analysis/components/SpaceOverview";
-import type { SessionSpace } from "../types";
+import type { AiVerdict, SessionSpace } from "../types";
+import { cardCheck, cardTargets, PROTECTED } from "../spaceView";
+import { CardCheck } from "./CardCheck";
 
 const AV: Record<string, string> = { claude: "cc", codex: "cx", antigravity: "ag" };
 
-type Props = { card: SessionSpace; sharedBytes: number; state: "" | "on" | "dim"; ticked: boolean; onFocus: () => void; onTick: () => void; onOpen: () => void; onArchive: () => void };
+type Props = { card: SessionSpace; sharedBytes: number; state: "" | "on" | "dim"; picked: Set<string>; verdicts: AiVerdict[]; onFocus: () => void; onTick: () => void; onOpen: () => void; onArchive: () => void };
 
-export function SessionCard({ card, sharedBytes, state, ticked, onFocus, onTick, onOpen, onArchive }: Props) {
+export function SessionCard({ card, sharedBytes, state, picked, verdicts, onFocus, onTick, onOpen, onArchive }: Props) {
   const { tr } = useI18n();
   const own = card.recordBytes + card.brainBytes || 1;
   // Antigravity sessions are shown with sizes only: nothing to tick, open or delete.
   const viewOnly = card.agent === "antigravity";
   const cleanable = !viewOnly && card.items.some((i) => !i.blocked);
+  const protectedAll = !viewOnly && card.items.length > 0 && card.items.every((i) => i.blocked === PROTECTED);
+  const targets = cardTargets(card.items, verdicts);
+  const check = cardCheck(targets, picked);
   const av = AV[card.agent] ?? "";
   const days = Math.floor((Date.now() / 1000 - card.updatedAt) / 86400);
-  return <article className={`sp-card ${state} ${ticked ? "sel" : ""}`} onClick={onFocus}>
-    {cleanable && <label className="sp-chk" onClick={(e) => e.stopPropagation()}>
-      <input type="checkbox" aria-label={card.title} checked={ticked} onChange={onTick} />
-    </label>}
+  return <article className={`sp-card ${state} ${check !== "none" ? "sel" : ""} ${card.inUse ? "inuse" : ""}`} onClick={onFocus}>
+    {!viewOnly && <CardCheck label={card.title} state={check} disabled={card.inUse || protectedAll || targets.length === 0} onChange={onTick} />}
     <header>
       <span className={`sp-av lg ${av}`}>{av.toUpperCase()}</span>
-      <div><b title={card.title}>{card.title}</b><small>{card.project || tr("没有项目文件夹")} · {days <= 0 ? tr("今天") : `${days} ${tr("天前")}`}{card.images > 0 && <> · {card.images} {tr("张截图")}</>}</small></div>
+      <div><b title={card.title}>{card.title}{protectedAll && <i className="ti ti-lock sp-lock" aria-label={tr("已保护")} />}</b><small>{card.project || tr("没有项目文件夹")} · {days <= 0 ? tr("今天") : `${days} ${tr("天前")}`}{card.images > 0 && <> · {card.images} {tr("张截图")}</>}</small></div>
     </header>
     <div className="sp-mid"><span className="sp-big sm">{bytes(own)}</span><small className="muted">{tr("自己的")}</small></div>
     <div className="sp-bar">
