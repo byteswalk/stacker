@@ -25,6 +25,8 @@ pub struct Env {
     pub temp_claude: PathBuf,
     /// `<Claude data>\file-history`, one folder of snapshots per session.
     pub file_history: PathBuf,
+    /// Antigravity's per-conversation folders, holding the tool-call logs.
+    pub brain: PathBuf,
     /// A project here or above it would be everything the user has.
     pub home: PathBuf,
     /// A project inside one of these, or containing one, is not looked into: the system,
@@ -56,6 +58,7 @@ impl Env {
             now: crate::sessions::now(),
             temp_claude: std::env::temp_dir().join("claude"),
             file_history: PathBuf::from(&roots.claude).join("file-history"),
+            brain: PathBuf::from(&roots.antigravity).join("brain"),
             home: dirs::home_dir().unwrap_or_default(),
             protected,
             running: crate::sessions::footprint::processes::running_images(),

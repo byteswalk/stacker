@@ -1,0 +1,263 @@
+//! Which projects a session worked in. A session opened in a project folder works there; one
+//! opened in a folder that only holds projects, and every Antigravity session (it records no
+//! folder), works in the projects of the files it read or wrote.
+
+use super::scan::{norm, why_skipped, Env};
+use crate::sessions::model::{Agent, Session};
+use serde_json::Value;
+use std::collections::{BTreeSet, HashMap};
+use std::io::BufRead;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::time::SystemTime;
+
+const MARKERS: &[&str] = &[
+    ".git", "Cargo.toml", "package.json", "pyproject.toml", "requirements.txt", "go.mod",
+    "pom.xml", "build.gradle", "build.gradle.kts",
+];
+const MAX_UP: usize = 12;
+
+/// The nearest folder at or above `path` that holds a project marker.
+pub fn project_of(path: &Path, env: &Env) -> Option<PathBuf> {
+    let mut dir = if path.is_dir() { path.to_path_buf() } else { path.parent()?.to_path_buf() };
+    for _ in 0..MAX_UP {
+        // A folder the session has since removed (or never created) has no marker; look above it.
+        if !dir.exists() {
+            dir = dir.parent()?.to_path_buf();
+            continue;
+        }
+        if why_skipped(&dir, env).is_some() {
+            return None;
+        }
+        if MARKERS.iter().any(|m| dir.join(m).exists()) {
+            return Some(dir);
+        }
+        dir = dir.parent()?.to_path_buf();
+    }
+    None
+}
+
+/// An Antigravity argument is JSON text inside the JSON: `"\"C:\\x\""`.
+fn decode(value: &Value) -> Option<String> {
+    let text = value.as_str()?;
+    if text.starts_with('"') {
+        serde_json::from_str::<String>(text).ok()
+    } else {
+        Some(text.to_string())
+    }
+}
+
+fn absolute(text: &str, base: Option<&str>) -> Option<PathBuf> {
+    let path = PathBuf::from(text.trim());
+    if path.is_absolute() {
+        Some(path)
+    } else {
+        base.map(|b| Path::new(b).join(path))
+    }
+}
+
+/// The files and folders one transcript says the session touched.
+fn touched(session: &Session, env: &Env) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    let file = match session.agent {
+        Agent::Antigravity => {
+            let logs = env.brain.join(&session.native_id).join(".system_generated").join("logs");
+            let full = logs.join("transcript_full.jsonl");
+            if full.is_file() { full } else { logs.join("transcript.jsonl") }
+        }
+        _ => PathBuf::from(&session.path),
+    };
+    let Ok(reader) = crate::sessions::rollout::open(&file) else {
+        return found;
+    };
+    let mut cwd: Option<String> = None;
+    for line in reader.split(b'\n').map_while(Result::ok) {
+        let interesting = [&b"\"tool_use\""[..], b"\"cwd\"", b"tool_calls", b"function_call", b"custom_tool_call"]
+            .iter()
+            .any(|needle| line.windows(needle.len()).any(|w| w == *needle));
+        if !interesting {
+            continue;
+        }
+        let Ok(v) = serde_json::from_slice::<Value>(&line) else { continue };
+        match session.agent {
+            Agent::Claude => {
+                if let Some(c) = v.get("cwd").and_then(Value::as_str) {
+                    cwd = Some(c.to_string());
+                }
+                let items = v.pointer("/message/content").and_then(Value::as_array);
+                for item in items.into_iter().flatten() {
+                    if item.get("type").and_then(Value::as_str) != Some("tool_use") {
+                        continue;
+                    }
+                    for key in ["file_path", "notebook_path", "path"] {
+                        if let Some(p) = item.pointer(&format!("/input/{key}")).and_then(Value::as_str) {
+                            found.extend(absolute(p, cwd.as_deref()));
+                        }
+                    }
+                }
+            }
+            Agent::Codex => {
+                let payload = v.get("payload").cloned().unwrap_or(Value::Null);
+                if let Some(c) = payload.get("cwd").and_then(Value::as_str) {
+                    cwd = Some(c.to_string());
+                }
+                let args = payload.get("arguments").or_else(|| payload.get("input")).and_then(Value::as_str).unwrap_or("");
+                if payload.get("name").and_then(Value::as_str) == Some("apply_patch") {
+                    for rest in args.lines().filter_map(|l| l.strip_prefix("*** Add File: ").or_else(|| l.strip_prefix("*** Update File: "))) {
+                        found.extend(absolute(rest, cwd.as_deref()));
+                    }
+                } else if let Ok(parsed) = serde_json::from_str::<Value>(args) {
+                    if let Some(dir) = parsed.get("workdir").and_then(Value::as_str) {
+                        found.extend(absolute(dir, cwd.as_deref()));
+                    }
+                }
+            }
+            _ => {
+                for call in v.get("tool_calls").and_then(Value::as_array).into_iter().flatten() {
+                    for key in ["Path", "AbsolutePath", "TargetFile", "Workspace", "Cwd", "DirectoryPath"] {
+                        if let Some(p) = call.pointer(&format!("/args/{key}")).and_then(decode) {
+                            found.extend(absolute(&p, None));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    found
+}
+
+type Stamp = (u64, SystemTime);
+type Memo = HashMap<PathBuf, (Stamp, Vec<PathBuf>)>;
+static TOUCHED: Mutex<Option<Memo>> = Mutex::new(None);
+
+/// `touched`, remembered while the transcript stays the same size and age.
+fn touched_cached(session: &Session, env: &Env) -> Vec<PathBuf> {
+    let key = PathBuf::from(&session.path);
+    let stamp = std::fs::metadata(&key).ok().and_then(|m| Some((m.len(), m.modified().ok()?)));
+    if let (Some(stamp), Ok(guard)) = (stamp, TOUCHED.lock()) {
+        if let Some((seen, paths)) = guard.as_ref().and_then(|m| m.get(&key)) {
+            if *seen == stamp {
+                return paths.clone();
+            }
+        }
+    }
+    let paths = touched(session, env);
+    if let (Some(stamp), Ok(mut guard)) = (stamp, TOUCHED.lock()) {
+        guard.get_or_insert_with(HashMap::new).insert(key, (stamp, paths.clone()));
+    }
+    paths
+}
+
+/// Every Claude, Codex and Antigravity session with the project roots it worked in.
+pub fn link(sessions: &[Session], env: &Env) -> Vec<(String, Vec<PathBuf>)> {
+    sessions
+        .iter()
+        .filter(|s| matches!(s.agent, Agent::Claude | Agent::Codex | Agent::Antigravity))
+        .map(|s| {
+            let cwd = PathBuf::from(&s.project.path);
+            let mut roots: BTreeSet<PathBuf> = BTreeSet::new();
+            let own = (!s.project.path.is_empty()).then(|| project_of(&cwd, env)).flatten();
+            match own {
+                Some(root) if s.agent != Agent::Antigravity => {
+                    roots.insert(root);
+                }
+                _ => {
+                    let inside_cwd = |p: &Path| s.project.path.is_empty() || norm(p).starts_with(&norm(&cwd));
+                    for path in touched_cached(s, env).iter().filter(|p| inside_cwd(p)) {
+                        roots.extend(project_of(path, env));
+                    }
+                    roots.extend(own);
+                }
+            }
+            (s.id.clone(), roots.into_iter().collect())
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::sessions::catalog::tests_support::session;
+    use crate::sessions::model::ProjectRef;
+    use std::fs;
+
+    fn env(root: &Path) -> Env {
+        Env {
+            now: 1_800_000_000,
+            temp_claude: root.join("temp").join("claude"),
+            file_history: root.join("claude").join("file-history"),
+            brain: root.join("antigravity").join("brain"),
+            home: root.join("home"),
+            protected: vec![root.join("claude"), root.join("codex"), root.join("temp"), root.join("antigravity")],
+            running: Vec::new(),
+        }
+    }
+
+    fn project(root: &Path, rel: &str, marker: &str) -> PathBuf {
+        let dir = root.join(rel);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join(marker), "x").unwrap();
+        dir
+    }
+
+    fn at(agent: Agent, id: &str, cwd: &Path, transcript: &Path) -> Session {
+        let mut s = session(id);
+        s.agent = agent;
+        s.native_id = id.into();
+        s.path = transcript.to_string_lossy().into_owned();
+        s.project = ProjectRef { key: cwd.to_string_lossy().into_owned(), name: String::new(), path: cwd.to_string_lossy().into_owned(), exists: true };
+        s
+    }
+
+    #[test]
+    fn the_nearest_marked_folder_is_the_project() {
+        let dir = tempfile::tempdir().unwrap();
+        let e = env(dir.path());
+        let outer = project(dir.path(), "work/app", ".git");
+        let inner = project(dir.path(), "work/app/engine", "Cargo.toml");
+        fs::create_dir_all(inner.join("src")).unwrap();
+        assert_eq!(project_of(&inner.join("src").join("main.rs"), &e), Some(inner.clone()));
+        assert_eq!(project_of(&outer.join("README.md"), &e), Some(outer));
+        assert_eq!(project_of(&dir.path().join("home").join("notes.txt"), &e), None);
+    }
+
+    #[test]
+    fn a_session_in_a_folder_of_projects_links_to_the_ones_it_touched() {
+        let dir = tempfile::tempdir().unwrap();
+        let e = env(dir.path());
+        let a = project(dir.path(), "work/a", "package.json");
+        let b = project(dir.path(), "work/b", "Cargo.toml");
+        project(dir.path(), "work/c", "go.mod");
+        let parent = dir.path().join("work");
+        let transcript = dir.path().join("claude").join("s1.jsonl");
+        fs::create_dir_all(transcript.parent().unwrap()).unwrap();
+        let line = |p: &Path| serde_json::json!({"cwd": parent, "message": {"content": [{"type": "tool_use", "name": "Edit", "input": {"file_path": p}}]}}).to_string();
+        fs::write(&transcript, format!("{}\n{}\n", line(&a.join("x.ts")), line(&b.join("src").join("y.rs")))).unwrap();
+        let links = link(&[at(Agent::Claude, "s1", &parent, &transcript)], &e);
+        assert_eq!(links, vec![("s1".to_string(), vec![a, b])]);
+    }
+
+    #[test]
+    fn a_session_in_a_project_links_to_it_without_reading_the_transcript() {
+        let dir = tempfile::tempdir().unwrap();
+        let e = env(dir.path());
+        let a = project(dir.path(), "work/a", ".git");
+        let links = link(&[at(Agent::Codex, "s2", &a, &dir.path().join("missing.jsonl"))], &e);
+        assert_eq!(links, vec![("s2".to_string(), vec![a])]);
+    }
+
+    #[test]
+    fn antigravity_paths_are_decoded_before_use() {
+        let dir = tempfile::tempdir().unwrap();
+        let e = env(dir.path());
+        let a = project(dir.path(), "work/a", "pyproject.toml");
+        let log = e.brain.join("g1").join(".system_generated").join("logs").join("transcript.jsonl");
+        fs::create_dir_all(log.parent().unwrap()).unwrap();
+        // Antigravity stores each argument as JSON text inside the JSON.
+        let arg = serde_json::to_string(&a.join("main.py").to_string_lossy()).unwrap();
+        let line = serde_json::json!({"tool_calls": [{"name": "read_file", "args": {"Path": arg}}]}).to_string();
+        fs::write(&log, format!("{line}\n")).unwrap();
+        let s = at(Agent::Antigravity, "g1", Path::new(""), &dir.path().join("g1.db"));
+        assert_eq!(link(&[s], &e), vec![("g1".to_string(), vec![a])]);
+    }
+}

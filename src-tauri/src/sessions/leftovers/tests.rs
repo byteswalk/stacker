@@ -38,6 +38,7 @@ fn machine() -> Machine {
         now: NOW,
         temp_claude: root.join("temp").join("claude"),
         file_history: root.join("claude").join("file-history"),
+        brain: root.join("antigravity").join("brain"),
         home: root.join("home"),
         protected: vec![root.join("claude"), root.join("codex"), root.join("temp")],
         running: Vec::new(),

@@ -4,6 +4,9 @@
 
 pub mod auto;
 pub mod clean;
+// Nothing calls it until the space tab groups cards by these links.
+#[allow(dead_code)]
+pub mod links;
 pub mod model;
 pub mod scan;
 pub mod settings;
