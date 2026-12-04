@@ -9,7 +9,8 @@ html,body,#root{ height:100%; margin:0; }
 body{ background:#07090d; color:#e7e9ec; font-family: system-ui, "Microsoft YaHei", sans-serif; overflow:hidden; }
 button{ font-family:inherit; }
 .a :where(button,[href],input,select,textarea,[tabindex]:not([tabindex="-1"])):focus-visible{
-  outline:2px solid var(--blue); outline-offset:2px;
+  outline:1px solid color-mix(in srgb,var(--blue) 75%,transparent); outline-offset:1px;
+  box-shadow:0 0 0 3px color-mix(in srgb,var(--blue) 16%,transparent),0 0 10px color-mix(in srgb,var(--blue) 22%,transparent);
 }
 
 /* ---------- app 外壳（填满窗口） ---------- */
@@ -450,7 +451,7 @@ button{ font-family:inherit; }
 .a .modal{ width:100%; max-width:520px; max-height:90%; overflow:hidden; background:#161b22;
   border:.5px solid var(--bdh); border-radius:14px; display:flex; flex-direction:column;
   box-shadow:0 24px 64px rgba(0,0,0,.5); outline:none; }
-.a .modal:focus-visible{ outline:2px solid var(--blue); outline-offset:2px; }
+.a .modal:focus-visible{ outline:1px solid color-mix(in srgb,var(--blue) 60%,transparent); outline-offset:1px; }
 .a .modal.wide{ max-width:min(1060px, calc(100vw - 48px)); }
 .a .modalhd{ display:flex; align-items:center; justify-content:space-between; padding:15px;
   border-bottom:.5px solid var(--bd); font-weight:600; font-size:14px; }
@@ -634,7 +635,7 @@ button{ font-family:inherit; }
 .a .agent-tile{position:relative;display:flex;flex-direction:column;gap:7px;min-width:0;padding:11px 12px;text-align:left;font:inherit;color:var(--tx);
   background:var(--card);border:.5px solid var(--bd);border-radius:10px;cursor:pointer;transition:border-color .15s,background .15s,transform .15s}
 .a .agent-tile:hover{background:var(--cardh);border-color:var(--bdh);transform:translateY(-1px)}
-.a .agent-tile:focus-visible{outline:2px solid var(--acc);outline-offset:1px}
+.a .agent-tile:focus-visible{outline:1px solid color-mix(in srgb,var(--acc) 75%,transparent);outline-offset:1px;box-shadow:0 0 0 3px color-mix(in srgb,var(--acc) 16%,transparent),0 0 10px color-mix(in srgb,var(--acc) 22%,transparent)}
 .a .agent-tile.update{border-color:color-mix(in srgb,var(--amber) 45%,var(--bd))}
 .a .agent-tile-flag{position:absolute;top:8px;right:9px;padding:1px 6px;border-radius:5px;font-size:10.5px;font-weight:600;
   color:var(--amber);background:color-mix(in srgb,var(--amber) 15%,transparent)}
