@@ -12,10 +12,14 @@ import { invoke } from "../invoke";
 import { useNotifications } from "../notifications";
 import { ConfirmModal, Modal, useToast } from "../ui";
 import { useDragPick, setInSet } from "../dragPick";
+import { addProtection, listProtection, toggleProtection, useProtectionMarks } from "../features/space-analysis/protection";
+import { SafetyLegend } from "../features/space-analysis/components/SafetyLegend";
 
 type CleanupCategory = "safe" | "history" | "temp" | "cautious";
 
 type CacheItem = {
+  /** The known cache's id (`cargo`, `npm`…), which is also its protectable category. */
+  id: string;
   name: string;
   path: string;
   size: number;
@@ -82,6 +86,7 @@ function toCacheItem(item: KnownSpaceItem, tr: Translate): CacheItem {
     ? `${tr(sourceName)} · ${leafName(item.path)}`
     : tr(sourceName);
   return {
+    id: item.id,
     name,
     path: item.path,
     size: item.bytes,
@@ -104,6 +109,19 @@ export default function Cleanup() {
     [scan.result, tr],
   );
   const [sel, setSel] = useState<Set<string>>(new Set());
+  const { marks, broken } = useProtectionMarks(items.map((item) => item.path));
+  const locked = (item: CacheItem) => broken || marks.has(item.path);
+  const [categoryIds, setCategoryIds] = useState<Set<string>>(new Set());
+  useEffect(() => {
+    listProtection().then((view) => setCategoryIds(new Set(view.categories.map((c) => c.id)))).catch(() => undefined);
+  }, []);
+  // A protected row never stays picked, whether it started picked or became protected.
+  useEffect(() => {
+    setSel((old) => {
+      const next = new Set([...old].filter((path) => !broken && !marks.has(path)));
+      return next.size === old.size ? old : next;
+    });
+  }, [marks, broken, sel]);
   const [confirm, setConfirm] = useState<string[] | null>(null);
   const [actionBusy, setActionBusy] = useState(false);
   const [cleanupBusy, setCleanupBusy] = useState(false);
@@ -203,7 +221,7 @@ export default function Cleanup() {
   // The rows in the order shown, section by section.
   const ordered = [...safe, ...history, ...temp, ...cautious];
   const order = new Map(ordered.map((item, index) => [item.path, index]));
-  const pick = useDragPick(ordered.map((item) => item.canSelect && !cleanupBusy ? [item.path] : []), (path) => sel.has(path), (paths, on) => setSel((old) => setInSet(old, paths, on)));
+  const pick = useDragPick(ordered.map((item) => item.canSelect && !cleanupBusy && !locked(item) ? [item.path] : []), (path) => sel.has(path), (paths, on) => setSel((old) => setInSet(old, paths, on)));
   const selTotal = selItems.reduce((sum, item) => sum + item.size, 0);
 
 
@@ -214,15 +232,34 @@ export default function Cleanup() {
     return null;
   }
 
+  async function toggle(item: CacheItem) {
+    try {
+      if (!await toggleProtection(item.path, marks.has(item.path))) {
+        toast(tr("这一项是因为上级文件夹或缓存类别受保护，请在保护名单里取消。"), "err");
+      }
+    } catch {
+      toast(tr("保存保护名单失败，请重试。"), "err");
+    }
+  }
+
+  async function protectCategory(item: CacheItem) {
+    try {
+      await addProtection("category", item.id);
+    } catch {
+      toast(tr("保存保护名单失败，请重试。"), "err");
+    }
+  }
+
   function row(item: CacheItem) {
     const agedClean = item.category === "cautious";
+    const rowLocked = locked(item);
     return (
       <div className={`clrow mark-${item.category === "safe" ? "safe" : "caution"}${sel.has(item.path) ? " picked" : ""}`} key={item.path} {...pick.row(order.get(item.path) ?? -1)}>
         <input
           type="checkbox"
           className="ck2"
-          checked={item.canSelect && sel.has(item.path)}
-          disabled={!item.canSelect || cleanupBusy}
+          checked={item.canSelect && !rowLocked && sel.has(item.path)}
+          disabled={!item.canSelect || cleanupBusy || rowLocked}
           title={tr("按住拖过几行可以一起勾选；按住 Shift 点选一段")}
           aria-label={`${tr("选择清理项")}: ${item.name}`}
           {...pick.box(order.get(item.path) ?? -1)}
@@ -233,6 +270,7 @@ export default function Cleanup() {
           <div className="ch" title={item.name}>
             <span className="ch-name">{item.name}</span>
             {categoryBadge(item)}
+            {rowLocked && <span className="bd w"><i className="ti ti-lock" /> {tr("已保护")}</span>}
           </div>
           <div className="cs" title={item.path}>{item.path}</div>
         </div>
@@ -240,6 +278,28 @@ export default function Cleanup() {
           <div className="big">{fmt(item.size)}</div>
           <div className="small">{item.safetyLabel}</div>
         </div>
+        {!broken && categoryIds.has(item.id) && !marks.has(item.path) && (
+          <button
+            type="button"
+            className="space-icon-button"
+            title={tr("保护整个类别：这类缓存在任何位置都不会被清理")}
+            aria-label={`${tr("保护整个类别")}: ${item.name}`}
+            onClick={() => void protectCategory(item)}
+          >
+            <i className="ti ti-shield-lock" />
+          </button>
+        )}
+        {!broken && (
+          <button
+            type="button"
+            className="space-icon-button"
+            title={tr(marks.has(item.path) ? "取消保护" : "保护此项：手动清理和自动清理都不会删除")}
+            aria-label={`${tr(marks.has(item.path) ? "取消保护" : "保护此项")}: ${item.name}`}
+            onClick={() => void toggle(item)}
+          >
+            <i className={`ti ${marks.has(item.path) ? "ti-lock-open" : "ti-lock"}`} />
+          </button>
+        )}
         <button
           type="button"
           className="space-icon-button"
@@ -249,7 +309,7 @@ export default function Cleanup() {
         >
           <i className="ti ti-folder-open" />
         </button>
-        {item.canSelect && (
+        {item.canSelect && !rowLocked && (
           <button
             className="gh sm"
             disabled={cleanupBusy}
@@ -303,6 +363,8 @@ export default function Cleanup() {
           <p>{tr("当前扫描范围内没有达到显示条件的缓存、历史版本或临时文件。")}</p>
         </div>
       )}
+      {view.phase === "completed" && items.length > 0 && <SafetyLegend />}
+      {broken && items.length > 0 && <div className="banner red"><i className="ti ti-alert-triangle lead" /><div className="bt">{tr("保护名单读取失败，清理已全部锁住。请在“保护名单”里查看。")}</div></div>}
       {safe.length > 0 && <div className="seclabel"><i className="ti ti-shield-check" style={{ color: "#6bcf86" }} /> {tr("可安全清理（纯缓存，删除后会自动重新获取）")}</div>}
       {safe.map(row)}
       {history.length > 0 && <div className="seclabel"><i className="ti ti-code" style={{ color: "#e4b450" }} /> {tr("开发工具历史版本（保留同产品最新版本）")}</div>}

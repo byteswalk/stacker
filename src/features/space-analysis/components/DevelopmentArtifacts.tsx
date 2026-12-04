@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { AiExplain } from "../../ai/AiExplain";
 import type { DirectoryNode } from "../types";
 import { canSelectSafety, prepareCleanupPlan, setCleanupNodesSelected, useCleanupStore } from "../cleanupStore";
@@ -6,6 +6,8 @@ import { useI18n } from "../../../i18n";
 import { invoke } from "../../../invoke";
 import { useBusyRead, useToast } from "../../../ui";
 import { useDragPick } from "../../../dragPick";
+import { toggleProtection, useProtectionMarks } from "../protection";
+import { SafetyLegend } from "./SafetyLegend";
 
 export function formatSpaceBytes(bytes: number) {
   if (bytes >= 1024 ** 3) return `${(bytes / 1024 ** 3).toFixed(1)} GB`;
@@ -34,7 +36,9 @@ export function CandidateRows({ nodes, emptyText }: { nodes: DirectoryNode[]; em
   const cleanup = useCleanupStore();
   const [explain, setExplain] = useState<DirectoryNode | null>(null);
   const running = cleanup.progress?.state === "running";
-  const pick = useDragPick(nodes.map((node) => node.safety === "viewOnly" || running ? [] : [node.nodeId]), (id) => cleanup.selected.has(id),
+  const { marks, broken } = useProtectionMarks(nodes.map((node) => node.path));
+  const locked = (node: DirectoryNode) => broken || marks.has(node.path);
+  const pick = useDragPick(nodes.map((node) => node.safety === "viewOnly" || running || locked(node) ? [] : [node.nodeId]), (id) => cleanup.selected.has(id),
     (ids, on) => setCleanupNodesSelected(nodes.filter((node) => ids.includes(node.nodeId)), on));
   async function openDirectory(path: string) {
     try {
@@ -43,12 +47,23 @@ export function CandidateRows({ nodes, emptyText }: { nodes: DirectoryNode[]; em
       toast(tr("无法打开文件夹。请确认路径仍然存在，并且当前账户拥有访问权限。"), "err");
     }
   }
+  async function toggle(node: DirectoryNode) {
+    try {
+      if (!await toggleProtection(node.path, marks.has(node.path))) {
+        toast(tr("这一项是因为上级文件夹或缓存类别受保护，请在保护名单里取消。"), "err");
+      }
+    } catch {
+      toast(tr("保存保护名单失败，请重试。"), "err");
+    }
+  }
   if (cleanup.loading) return <div className="space-analysis-state"><i className="ti ti-loader spin" />{tr("正在读取可清理项…")}</div>;
   if (cleanup.error) return <div className="space-analysis-state error"><i className="ti ti-alert-triangle" />{tr("无法读取可清理项，请重新扫描。")}</div>;
   if (nodes.length === 0) return <div className="space-analysis-empty">{emptyText ?? tr("当前扫描结果没有此类可清理项。")}</div>;
   return <div className="space-cleanup-list">
+    <SafetyLegend />
+    {broken && <div className="banner red"><i className="ti ti-alert-triangle lead" /><div className="bt">{tr("保护名单读取失败，清理已全部锁住。请在“保护名单”里查看。")}</div></div>}
     {nodes.map((node, i) => {
-      const disabled = node.safety === "viewOnly" || running;
+      const disabled = node.safety === "viewOnly" || running || locked(node);
       const checked = cleanup.selected.has(node.nodeId);
       return <div className={`space-cleanup-row safety-${node.safety}${checked && !disabled ? " picked" : ""}`} key={node.nodeId} {...pick.row(i)}>
         <input type="checkbox" className="ck2" checked={checked && !disabled} disabled={disabled} title={tr("按住拖过几行可以一起勾选；按住 Shift 点选一段")}
@@ -62,7 +77,14 @@ export function CandidateRows({ nodes, emptyText }: { nodes: DirectoryNode[]; em
         <div className="space-cleanup-meta">
           <b>{formatSpaceBytes(node.allocatedBytes)}</b>
           <span>{tr(node.safety === "safe" ? "安全清理" : node.safety === "rebuildable" ? "可重新生成" : node.safety === "needsConfirmation" ? "需要确认" : "仅供查看")}</span>
+          {locked(node) && <span className="space-protected"><i className="ti ti-lock" /> {tr("已保护")}</span>}
         </div>
+        {broken ? <span /> : <button type="button" className="space-icon-button"
+          title={tr(marks.has(node.path) ? "取消保护" : "保护此项：手动清理和自动清理都不会删除")}
+          aria-label={`${tr(marks.has(node.path) ? "取消保护" : "保护此项")}: ${node.name}`}
+          onClick={() => void toggle(node)}>
+          <i className={`ti ${marks.has(node.path) ? "ti-lock-open" : "ti-lock"}`} />
+        </button>}
         <button type="button" className="space-icon-button" title={tr("问问 AI：这是什么，删了会怎样")} aria-label={`${tr("问问 AI")}: ${node.name}`} onClick={() => setExplain(node)}>
           <i className="ti ti-sparkles" />
         </button>
@@ -79,12 +101,13 @@ export function CandidateRows({ nodes, emptyText }: { nodes: DirectoryNode[]; em
 export function SelectionActions({ nodes }: { nodes: DirectoryNode[] }) {
   const { tr } = useI18n();
   const cleanup = useCleanupStore();
-  const selectable = nodes.filter((node) => canSelectSafety(node.safety));
+  const { marks, broken } = useProtectionMarks(nodes.map((node) => node.path));
+  const selectable = nodes.filter((node) => canSelectSafety(node.safety) && !broken && !marks.has(node.path));
   const selectedCount = selectable.filter((node) => cleanup.selected.has(node.nodeId)).length;
   const running = cleanup.progress?.state === "running";
   return <div className="space-selection-actions">
     <button type="button" className="gh sm" disabled={running || selectable.length === 0 || selectedCount === selectable.length}
-      title={tr("选择本分类中的全部可清理项")} onClick={() => setCleanupNodesSelected(nodes, true)}>
+      title={tr("选择本分类中的全部可清理项")} onClick={() => setCleanupNodesSelected(selectable, true)}>
       <i className="ti ti-checkbox" /> {tr("全选")}
     </button>
     <button type="button" className="gh sm" disabled={running || selectedCount === 0}
@@ -100,6 +123,13 @@ export function CleanupAction() {
   const toast = useToast();
   const read = useBusyRead();
   const cleanup = useCleanupStore();
+  const { marks, broken } = useProtectionMarks(cleanup.candidates.map((node) => node.path));
+  // Safe rows start picked; one that is protected, or becomes so, is dropped from the pick,
+  // including rows a path filter hides.
+  useEffect(() => {
+    const locked = cleanup.candidates.filter((node) => (broken || marks.has(node.path)) && cleanup.selected.has(node.nodeId));
+    if (locked.length > 0) setCleanupNodesSelected(locked, false);
+  }, [marks, broken, cleanup.candidates, cleanup.selected]);
   const picked = cleanup.candidates.filter((node) => cleanup.selected.has(node.nodeId));
   const bytes = picked.reduce((sum, node) => sum + node.allocatedBytes, 0);
   return <div className="space-cleanup-action float-bar">

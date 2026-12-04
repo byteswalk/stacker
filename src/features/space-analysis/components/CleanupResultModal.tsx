@@ -14,6 +14,9 @@ const REASON_LABEL: Record<string, string> = {
   "spaceAnalysis.cleanup.reason.deleteFailed": "无法删除该项",
   "spaceAnalysis.cleanup.reason.cancelled": "清理已取消",
   "spaceAnalysis.cleanup.reason.elevationFailed": "管理员权限未获批准，或提权助手未完成",
+  "spaceAnalysis.cleanup.reason.protected": "在保护名单里，已跳过",
+  userProtected: "在保护名单里，已跳过",
+  protectionUnreadable: "保护名单读取失败，没有删除",
 };
 
 const STATE_LABEL: Record<string, string> = {
@@ -35,12 +38,14 @@ export function CleanupResultModal({ onRescan }: { onRescan: (paths: string[]) =
   const result = cleanup.result;
   if (!result) return null;
   const affected = result.items.filter((item) => item.state === "completed").map((item) => item.path);
+  const protectedCount = result.items.filter((item) => item.reasonKey === "spaceAnalysis.cleanup.reason.protected").length;
   return <Modal wide title={tr("清理结果")} icon="ti-circle-check" onClose={dismissCleanupResult}
     footer={<>
       <button className="gh sm" onClick={dismissCleanupResult}>{tr("关闭")}</button>
       <button className="pr sm" disabled={affected.length === 0} onClick={() => { onRescan(affected); dismissCleanupResult(); }}><i className="ti ti-refresh" /> {tr("复查受影响目录")}</button>
     </>}>
     <div className="space-cleanup-result-summary"><b>{tr("实际释放")} {formatSpaceBytes(result.actualReleasedBytes)}</b><span>{tr("状态")}: {tr(cleanupLabel(result.state))}</span></div>
+    {protectedCount > 0 && <div className="banner gray space-cleanup-result-note"><i className="ti ti-lock lead" /><div className="bt">{protectedCount} {tr("项受保护，已跳过")}</div></div>}
     <div className="space-cleanup-result-list">
       {result.items.map((item) => <div key={item.nodeId}><i className={`ti ${item.state === "completed" ? "ti-circle-check" : item.state === "failed" ? "ti-alert-circle" : "ti-info-circle"}`} />
         <span title={item.path}>{item.path}</span><b>{formatSpaceBytes(item.actualReleasedBytes)}</b><small>{tr(cleanupLabel(item.reasonKey ?? item.state))}</small></div>)}

@@ -1,8 +1,9 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { invoke } from "../../../invoke";
 import { useI18n } from "../../../i18n";
 import { ConfirmModal, useToast } from "../../../ui";
 import { formatSpaceBytes } from "./SpaceOverview";
+import { useProtectionMarks } from "../protection";
 
 export type FileToRemove = { path: string; bytes: number };
 type RemovalResult = { removed: number; releasedBytes: number; failures: { path: string; reason: string }[] };
@@ -14,11 +15,17 @@ const REASONS: Record<string, string> = {
   protected: "系统或程序目录里的文件不能在这里删除",
   changed: "文件在扫描后变过，已跳过",
   missing: "文件已经不在了",
+  userProtected: "在保护名单里，已跳过",
+  protectionUnreadable: "保护名单读取失败，没有删除",
 };
 
-/** Which of these paths sit under Windows, a program's folder and the like, and stay put. */
+/**
+ * Which of these paths stay put: under Windows, a program's folder and the like, or on the
+ * user's protection list (all of them, when that list cannot be read).
+ */
 export function useProtectedPaths(paths: string[]): Set<string> {
   const [protectedPaths, setProtected] = useState<Set<string>>(new Set());
+  const user = useProtectionMarks(paths);
   const key = paths.join("\n");
   useEffect(() => {
     if (!key) { setProtected(new Set()); return; }
@@ -29,7 +36,7 @@ export function useProtectedPaths(paths: string[]): Set<string> {
       .catch(() => { if (alive) setProtected(new Set()); });
     return () => { alive = false; };
   }, [key]);
-  return protectedPaths;
+  return useMemo(() => new Set([...protectedPaths, ...user.marks]), [protectedPaths, user.marks]);
 }
 
 /** The words for files, or for whole project folders. */
