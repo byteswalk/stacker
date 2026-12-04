@@ -4,11 +4,12 @@
 
 use super::scan::{inside, norm, why_skipped, Env};
 use crate::sessions::model::{Agent, Session};
+use regex::Regex;
 use serde_json::Value;
 use std::collections::{BTreeSet, HashMap};
 use std::io::BufRead;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
 use std::time::SystemTime;
 
 const MARKERS: &[&str] = &[
@@ -68,6 +69,18 @@ fn source(session: &Session, env: &Env) -> PathBuf {
     }
 }
 
+/// `workdir: "..."` (or `"workdir": "..."`) with a JS/JSON double-quoted string literal.
+fn workdir_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r#"workdir"?\s*:\s*("(?:[^"\\]|\\.)*")"#).unwrap())
+}
+
+/// A patch header path: ends at a real newline, a literal backslash-n escape, a quote or a backtick.
+fn patch_file_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r#"\*\*\* (?:Add|Update) File: ((?:[^\r\n"`\\]|\\\\|\\[^nr])+)"#).unwrap())
+}
+
 /// The files and folders one transcript says the session touched.
 fn touched(session: &Session, env: &Env) -> Vec<PathBuf> {
     let mut found = Vec::new();
@@ -116,6 +129,23 @@ fn touched(session: &Session, env: &Env) -> Vec<PathBuf> {
                         found.extend(absolute(dir, cwd.as_deref()));
                     }
                 }
+                // The newer format: JavaScript text that calls `tools.exec_command({workdir: "..."})`
+                // or embeds a patch in a string.
+                if args.contains("workdir") {
+                    for cap in workdir_re().captures_iter(args) {
+                        if let Ok(dir) = serde_json::from_str::<String>(&cap[1]) {
+                            found.extend(absolute(&dir, cwd.as_deref()));
+                        }
+                    }
+                }
+                if args.contains("*** ") {
+                    for cap in patch_file_re().captures_iter(args) {
+                        let path = cap[1].replace("\\\\", "\\");
+                        if !path.trim().is_empty() {
+                            found.extend(absolute(&path, cwd.as_deref()));
+                        }
+                    }
+                }
             }
             _ => {
                 for call in v.get("tool_calls").and_then(Value::as_array).into_iter().flatten() {
@@ -162,18 +192,11 @@ pub fn link(sessions: &[Session], env: &Env) -> Vec<(String, Vec<PathBuf>)> {
             let cwd = PathBuf::from(&s.project.path);
             let mut roots: BTreeSet<PathBuf> = BTreeSet::new();
             let own = (!s.project.path.is_empty()).then(|| project_of(&cwd, env)).flatten();
-            match own {
-                Some(root) if s.agent != Agent::Antigravity => {
-                    roots.insert(root);
-                }
-                _ => {
-                    let inside_cwd = |p: &Path| s.project.path.is_empty() || inside(&norm(p), &norm(&cwd));
-                    for path in touched_cached(s, env).iter().filter(|p| inside_cwd(p)) {
-                        roots.extend(project_of(path, env));
-                    }
-                    roots.extend(own);
-                }
+            let inside_cwd = |p: &Path| s.project.path.is_empty() || inside(&norm(p), &norm(&cwd));
+            for path in touched_cached(s, env).iter().filter(|p| inside_cwd(p)) {
+                roots.extend(project_of(path, env));
             }
+            roots.extend(own);
             (s.id.clone(), roots.into_iter().collect())
         })
         .collect()
@@ -307,6 +330,73 @@ mod tests {
 ")).unwrap();
         let links = link(&[at(Agent::Codex, "c1", &parent, &transcript)], &e);
         assert_eq!(links, vec![("c1".to_string(), vec![a])]);
+    }
+
+    fn codex_call(kind: &str, name: &str, input: &str) -> String {
+        serde_json::json!({"type": "response_item", "payload": {"type": kind, "name": name, "input": input}}).to_string()
+    }
+
+    fn js_string(p: &Path) -> String {
+        p.to_string_lossy().replace('\\', "\\\\")
+    }
+
+    #[test]
+    fn codex_exec_workdir_in_javascript_links_that_project() {
+        let dir = tempfile::tempdir().unwrap();
+        let e = env(dir.path());
+        let a = project(dir.path(), "work/a", "package.json");
+        let parent = dir.path().join("work");
+        let transcript = dir.path().join("codex").join("c2.jsonl");
+        fs::create_dir_all(transcript.parent().unwrap()).unwrap();
+        let js = format!("const r = await tools.exec_command({{cmd:\"git status\",workdir:\"{}\",yield_time_ms:10000}}); text(r.output);", js_string(&a));
+        fs::write(&transcript, format!("{}\n", codex_call("custom_tool_call", "exec", &js))).unwrap();
+        let links = link(&[at(Agent::Codex, "c2", &parent, &transcript)], &e);
+        assert_eq!(links, vec![("c2".to_string(), vec![a])]);
+    }
+
+    #[test]
+    fn codex_exec_with_an_escaped_patch_header_links_the_relative_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let e = env(dir.path());
+        let b = project(dir.path(), "work/b", "Cargo.toml");
+        let parent = dir.path().join("work");
+        let transcript = dir.path().join("codex").join("c3.jsonl");
+        fs::create_dir_all(transcript.parent().unwrap()).unwrap();
+        // The newline inside the JS string is the two characters backslash and n.
+        let js = r"tools.apply_patch(`*** Begin Patch\n*** Update File: b/src/x.rs\n@@\n-a\n+b\n*** End Patch`)";
+        let ctx = serde_json::json!({"type": "turn_context", "payload": {"cwd": parent}}).to_string();
+        fs::write(&transcript, format!("{ctx}\n{}\n", codex_call("custom_tool_call", "exec", js))).unwrap();
+        let links = link(&[at(Agent::Codex, "c3", &parent, &transcript)], &e);
+        assert_eq!(links, vec![("c3".to_string(), vec![b])]);
+    }
+
+    #[test]
+    fn a_session_in_an_outer_project_also_links_a_nested_project_it_edited() {
+        let dir = tempfile::tempdir().unwrap();
+        let e = env(dir.path());
+        let outer = project(dir.path(), "work/repo", "package.json");
+        let inner = project(dir.path(), "work/repo/src-tauri", "Cargo.toml");
+        let transcript = dir.path().join("claude").join("s4.jsonl");
+        fs::create_dir_all(transcript.parent().unwrap()).unwrap();
+        let line = serde_json::json!({"cwd": outer, "message": {"content": [{"type": "tool_use", "name": "Edit", "input": {"file_path": inner.join("src").join("x.rs")}}]}}).to_string();
+        fs::write(&transcript, format!("{line}\n")).unwrap();
+        let links = link(&[at(Agent::Claude, "s4", &outer, &transcript)], &e);
+        assert_eq!(links, vec![("s4".to_string(), vec![outer, inner])]);
+    }
+
+    #[test]
+    fn a_verbatim_prefixed_cwd_still_matches_touched_paths() {
+        let dir = tempfile::tempdir().unwrap();
+        let e = env(dir.path());
+        let a = project(dir.path(), "work/a", "package.json");
+        let parent = dir.path().join("work");
+        let transcript = dir.path().join("claude").join("s5.jsonl");
+        fs::create_dir_all(transcript.parent().unwrap()).unwrap();
+        let line = serde_json::json!({"cwd": parent, "message": {"content": [{"type": "tool_use", "input": {"file_path": a.join("x.ts")}}]}}).to_string();
+        fs::write(&transcript, format!("{line}\n")).unwrap();
+        let verbatim = PathBuf::from(format!(r"\\?\{}", parent.display()));
+        let links = link(&[at(Agent::Claude, "s5", &verbatim, &transcript)], &e);
+        assert_eq!(links, vec![("s5".to_string(), vec![a])]);
     }
 
     #[test]

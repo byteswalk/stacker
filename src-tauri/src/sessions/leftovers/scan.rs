@@ -84,8 +84,9 @@ impl Env {
 }
 
 pub(super) fn norm(path: &Path) -> String {
-    path.to_string_lossy()
-        .replace('/', "\\")
+    let text = path.to_string_lossy().replace('/', "\\");
+    text.strip_prefix("\\\\?\\")
+        .unwrap_or(&text)
         .trim_end_matches('\\')
         .to_lowercase()
 }
