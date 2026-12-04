@@ -128,6 +128,151 @@ pub fn current() -> Result<Protection, String> {
     load().map(|list| Protection::from_list(&list))
 }
 
+fn same_rule(rule: &Rule, kind: RuleKind, value: &str) -> bool {
+    rule.kind == kind
+        && match kind {
+            RuleKind::Path => normalized(Path::new(&rule.value)) == normalized(Path::new(value)),
+            RuleKind::Category => rule.value == value,
+        }
+}
+
+pub fn with_rule(mut list: ProtectionList, rule: Rule) -> ProtectionList {
+    if !list
+        .rules
+        .iter()
+        .any(|r| same_rule(r, rule.kind, &rule.value))
+    {
+        list.rules.push(rule);
+    }
+    list
+}
+
+pub fn without_rule(mut list: ProtectionList, kind: RuleKind, value: &str) -> ProtectionList {
+    list.rules.retain(|r| !same_rule(r, kind, value));
+    list
+}
+
+pub fn check_rule(kind: RuleKind, value: &str) -> Result<(), String> {
+    match kind {
+        RuleKind::Path if value.trim().is_empty() => Err("E_REQUEST".into()),
+        RuleKind::Category
+            if !super::known::protectable_categories()
+                .iter()
+                .any(|(id, _)| id == value) =>
+        {
+            Err("E_REQUEST".into())
+        }
+        _ => Ok(()),
+    }
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RuleView {
+    pub kind: RuleKind,
+    pub value: String,
+    pub note: Option<String>,
+    pub added_at: u64,
+    /// A path rule whose folder or file is no longer there.
+    pub missing: bool,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CategoryView {
+    pub id: String,
+    pub name_key: String,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProtectionView {
+    pub rules: Vec<RuleView>,
+    pub categories: Vec<CategoryView>,
+}
+
+fn view(list: &ProtectionList) -> ProtectionView {
+    ProtectionView {
+        rules: list
+            .rules
+            .iter()
+            .map(|rule| RuleView {
+                kind: rule.kind,
+                value: rule.value.clone(),
+                note: rule.note.clone(),
+                added_at: rule.added_at,
+                missing: rule.kind == RuleKind::Path && !Path::new(&rule.value).exists(),
+            })
+            .collect(),
+        categories: super::known::protectable_categories()
+            .into_iter()
+            .map(|(id, name_key)| CategoryView { id, name_key })
+            .collect(),
+    }
+}
+
+async fn blocking<T: Send + 'static>(
+    work: impl FnOnce() -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
+    tauri::async_runtime::spawn_blocking(work)
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn space_protection_list() -> Result<ProtectionView, String> {
+    blocking(|| load().map(|list| view(&list))).await
+}
+
+#[tauri::command]
+pub async fn space_protection_add(
+    kind: RuleKind,
+    value: String,
+    note: Option<String>,
+) -> Result<ProtectionView, String> {
+    blocking(move || {
+        check_rule(kind, &value)?;
+        let rule = Rule {
+            kind,
+            value,
+            note: note.filter(|n| !n.trim().is_empty()),
+            added_at: crate::sessions::now(),
+        };
+        // A damaged list stops here instead of being replaced by a new, shorter one.
+        let list = with_rule(load()?, rule);
+        save(&list)?;
+        Ok(view(&list))
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn space_protection_remove(
+    kind: RuleKind,
+    value: String,
+) -> Result<ProtectionView, String> {
+    blocking(move || {
+        let list = without_rule(load()?, kind, &value);
+        save(&list)?;
+        Ok(view(&list))
+    })
+    .await
+}
+
+/// Which of these paths the list protects; an error when the list cannot be read, so the
+/// page locks every cleanup instead of offering everything.
+#[tauri::command]
+pub async fn space_protection_marks(paths: Vec<String>) -> Result<Vec<bool>, String> {
+    blocking(move || {
+        let protection = current()?;
+        Ok(paths
+            .iter()
+            .map(|p| protection.is_protected(Path::new(p)))
+            .collect())
+    })
+    .await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -214,6 +359,27 @@ mod tests {
         save_to(&file, &saved).unwrap();
         assert_eq!(load_from(&file).unwrap(), saved);
         assert!(!file.with_extension("json.tmp").exists());
+    }
+
+    #[test]
+    fn adding_the_same_rule_twice_keeps_one() {
+        let once = with_rule(ProtectionList::default(), path_rule(r"D:\keep"));
+        let twice = with_rule(once.clone(), path_rule(r"d:\KEEP\"));
+        assert_eq!(twice.rules.len(), 1);
+    }
+
+    #[test]
+    fn removing_a_rule_matches_its_path_however_it_is_written() {
+        let list = with_rule(ProtectionList::default(), path_rule(r"D:\keep"));
+        let list = without_rule(list, RuleKind::Path, r"d:\Keep\");
+        assert!(list.rules.is_empty());
+    }
+
+    #[test]
+    fn an_unknown_category_cannot_be_added() {
+        assert!(check_rule(RuleKind::Category, "nope").is_err());
+        assert!(check_rule(RuleKind::Category, "cargo").is_ok());
+        assert!(check_rule(RuleKind::Path, "").is_err());
     }
 
     #[test]
