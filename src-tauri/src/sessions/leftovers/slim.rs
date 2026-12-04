@@ -1,30 +1,83 @@
-//! Takes the screenshots out of a finished session's transcript and keeps everything else.
+//! Shrinks the screenshots in a finished session's transcript and keeps everything else.
 //!
 //! Each embedded image (Codex's `data:image/<type>;base64,…`, Claude's `"media_type":
-//! "image/<type>","data":"…"`) becomes a 1×1 picture of the same type, so every line is still
-//! the same JSON, the session still opens and resumes, and a resumed model is sent less, not
-//! more. Only the base64 text changes; nothing is parsed and written back, so key order,
-//! spacing and every other byte stay as the client wrote them.
+//! "image/<type>","data":"…"`) is scaled down to the size the model is sent anyway (Claude:
+//! long edge 1568; OpenAI: fit in 2048×2048, then short edge 768), in the same format, so the
+//! session reads and resumes as before. Only the base64 text changes; nothing is parsed and
+//! written back, so key order, spacing and every other byte stay as the client wrote them.
 
+use base64ct::{Base64, Encoding};
+use image::codecs::jpeg::JpegEncoder;
+use image::codecs::png::{CompressionType, FilterType as PngFilter, PngEncoder};
+use image::imageops::FilterType;
+use image::ImageFormat;
 use regex::bytes::{Captures, Regex};
 use std::fs;
-use std::io::{BufRead, BufReader, BufWriter, Write};
+use std::io::{BufRead, BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::time::SystemTime;
 
 /// Shorter images are left alone: icons cost nothing and a short run may not be an image.
 const MIN_IMAGE: usize = 2048;
+const ZSTD_LEVEL: i32 = 3;
 
-/// The smallest valid picture of each type, as the client would have stored it.
-fn tiny(kind: &[u8]) -> Option<&'static str> {
-    Some(match kind.to_ascii_lowercase().as_slice() {
-        b"png" => "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=",
-        b"jpeg" | b"jpg" => "/9j/4AAQSkZJRgABAQEASABIAAD/2wBDAP//////////////////////////////////////////////////////////////////////////////////////wgALCAABAAEBAREA/8QAFBABAAAAAAAAAAAAAAAAAAAAAP/aAAgBAQABPxA=",
-        b"gif" => "R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7",
-        b"webp" => "UklGRhoAAABXRUJQVlA4TA0AAAAvAAAAEAcQERGIiP4HAA==",
+/// Whose limits an image was stored under.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Fit {
+    Claude,
+    Codex,
+}
+
+/// The size the model is sent, or `None` when the image is already no bigger.
+fn target(fit: Fit, width: u32, height: u32) -> Option<(u32, u32)> {
+    let (w, h) = (width as f64, height as f64);
+    let scale = match fit {
+        Fit::Claude => (1568.0 / w.max(h)).min(1.0),
+        Fit::Codex => {
+            let fitted = (2048.0 / w.max(h)).min(1.0);
+            fitted * (768.0 / (w.min(h) * fitted)).min(1.0)
+        }
+    };
+    if scale >= 1.0 {
+        return None;
+    }
+    Some((
+        ((w * scale).round() as u32).max(1),
+        ((h * scale).round() as u32).max(1),
+    ))
+}
+
+/// The image scaled down and re-encoded in its own format, as base64; `None` when it is not
+/// worth it (small, unsupported, undecodable, or saving under a fifth).
+fn shrink(kind: &[u8], run: &[u8], fit: Fit) -> Option<Vec<u8>> {
+    if run.len() < MIN_IMAGE {
+        return None;
+    }
+    let format = match kind.to_ascii_lowercase().as_slice() {
+        b"png" => ImageFormat::Png,
+        b"jpeg" | b"jpg" => ImageFormat::Jpeg,
         _ => return None,
-    })
+    };
+    let raw = Base64::decode_vec(std::str::from_utf8(run).ok()?).ok()?;
+    let img = image::load_from_memory_with_format(&raw, format).ok()?;
+    let (w, h) = target(fit, img.width(), img.height())?;
+    let small = img.resize_exact(w, h, FilterType::CatmullRom);
+    let mut out = Vec::new();
+    match format {
+        ImageFormat::Png => small
+            .write_with_encoder(PngEncoder::new_with_quality(
+                &mut out,
+                CompressionType::Best,
+                PngFilter::Adaptive,
+            ))
+            .ok()?,
+        _ => image::DynamicImage::ImageRgb8(small.to_rgb8())
+            .write_with_encoder(JpegEncoder::new_with_quality(&mut out, 85))
+            .ok()?,
+    }
+    let encoded = Base64::encode_string(&out).into_bytes();
+    (encoded.len() * 5 <= run.len() * 4).then_some(encoded)
 }
 
 fn data_url() -> &'static Regex {
@@ -50,7 +103,7 @@ fn data_then_media() -> &'static Regex {
     })
 }
 
-/// What slimming would save in one line: bytes and images.
+/// Screenshots found (`measure`) or bytes saved (`compress_line`, `slim_file`), and how many.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Saving {
     pub bytes: u64,
@@ -64,69 +117,54 @@ impl Saving {
     }
 }
 
-/// One line with its images replaced, and what that saved; `None` when nothing changes.
-pub fn slim_line(line: &[u8]) -> Option<(Vec<u8>, Saving)> {
-    if !(memchr(line, b"base64,") || memchr(line, b"\"media_type\":\"image/")) {
+fn may_hold_images(line: &[u8]) -> bool {
+    memchr(line, b"base64,") || memchr(line, b"\"media_type\":\"image/")
+}
+
+/// One line with its screenshots shrunk, and what that saved; `None` when nothing changes.
+pub fn compress_line(line: &[u8]) -> Option<(Vec<u8>, Saving)> {
+    if !may_hold_images(line) {
         return None;
     }
     let mut saving = Saving::default();
+    let mut swap = |run: &[u8], kind: &[u8], fit: Fit| -> Option<Vec<u8>> {
+        let small = shrink(kind, run, fit)?;
+        saving.add(Saving {
+            bytes: (run.len() - small.len()) as u64,
+            images: 1,
+        });
+        Some(small)
+    };
     let mut out = data_url()
-        .replace_all(line, |c: &Captures| {
-            let (kind, run) = (&c[1], &c[2]);
-            match tiny(kind).filter(|_| run.len() >= MIN_IMAGE) {
-                Some(small) => {
-                    saving.add(Saving {
-                        bytes: (run.len() - small.len()) as u64,
-                        images: 1,
-                    });
-                    let mut kept = b"data:image/".to_vec();
-                    kept.extend_from_slice(kind);
-                    kept.extend_from_slice(b";base64,");
-                    kept.extend_from_slice(small.as_bytes());
-                    kept
-                }
-                None => c[0].to_vec(),
-            }
+        .replace_all(line, |c: &Captures| match swap(&c[2], &c[1], Fit::Codex) {
+            Some(small) => [&b"data:image/"[..], &c[1], b";base64,", &small].concat(),
+            None => c[0].to_vec(),
         })
         .into_owned();
     out = media_then_data()
-        .replace_all(&out, |c: &Captures| {
-            let (kind, run) = (&c[1], &c[2]);
-            match tiny(kind).filter(|_| run.len() >= MIN_IMAGE) {
-                Some(small) => {
-                    saving.add(Saving {
-                        bytes: (run.len() - small.len()) as u64,
-                        images: 1,
-                    });
-                    let mut kept = br#""media_type":"image/"#.to_vec();
-                    kept.extend_from_slice(kind);
-                    kept.extend_from_slice(br#"","data":""#);
-                    kept.extend_from_slice(small.as_bytes());
-                    kept.push(b'"');
-                    kept
-                }
-                None => c[0].to_vec(),
-            }
+        .replace_all(&out, |c: &Captures| match swap(&c[2], &c[1], Fit::Claude) {
+            Some(small) => [
+                &br#""media_type":"image/"#[..],
+                &c[1],
+                br#"","data":""#,
+                &small,
+                b"\"",
+            ]
+            .concat(),
+            None => c[0].to_vec(),
         })
         .into_owned();
     out = data_then_media()
-        .replace_all(&out, |c: &Captures| {
-            let (run, kind) = (&c[1], &c[2]);
-            match tiny(kind).filter(|_| run.len() >= MIN_IMAGE) {
-                Some(small) => {
-                    saving.add(Saving {
-                        bytes: (run.len() - small.len()) as u64,
-                        images: 1,
-                    });
-                    let mut kept = br#""data":""#.to_vec();
-                    kept.extend_from_slice(small.as_bytes());
-                    kept.extend_from_slice(br#"","media_type":"image/"#);
-                    kept.extend_from_slice(kind);
-                    kept.push(b'"');
-                    kept
-                }
-                None => c[0].to_vec(),
-            }
+        .replace_all(&out, |c: &Captures| match swap(&c[1], &c[2], Fit::Claude) {
+            Some(small) => [
+                &br#""data":""#[..],
+                &small,
+                br#"","media_type":"image/"#,
+                &c[2],
+                b"\"",
+            ]
+            .concat(),
+            None => c[0].to_vec(),
         })
         .into_owned();
     if saving.images == 0 {
@@ -134,8 +172,7 @@ pub fn slim_line(line: &[u8]) -> Option<(Vec<u8>, Saving)> {
     }
     // A line the client wrote as JSON stays JSON; one that was not (a torn last line) is
     // left exactly as it was.
-    let body = trim_line_end(line);
-    if serde_json::from_slice::<serde::de::IgnoredAny>(body).is_err()
+    if serde_json::from_slice::<serde::de::IgnoredAny>(trim_line_end(line)).is_err()
         || serde_json::from_slice::<serde::de::IgnoredAny>(trim_line_end(&out)).is_err()
     {
         return None;
@@ -155,9 +192,9 @@ fn memchr(haystack: &[u8], needle: &[u8]) -> bool {
     haystack.windows(needle.len()).any(|w| w == needle)
 }
 
-/// What slimming one transcript would save, without changing it.
+/// How many screenshots a transcript holds and their base64 bytes, without changing it.
 pub fn measure(path: &Path) -> std::io::Result<Saving> {
-    let mut reader = BufReader::with_capacity(1 << 20, fs::File::open(path)?);
+    let mut reader = crate::sessions::rollout::open(path)?;
     let mut line = Vec::new();
     let mut total = Saving::default();
     loop {
@@ -165,8 +202,26 @@ pub fn measure(path: &Path) -> std::io::Result<Saving> {
         if reader.read_until(b'\n', &mut line)? == 0 {
             break;
         }
-        if let Some((_, saving)) = slim_line(&line) {
-            total.add(saving);
+        if !may_hold_images(&line) {
+            continue;
+        }
+        for re in [data_url(), media_then_data()] {
+            for c in re.captures_iter(&line) {
+                if c[2].len() >= MIN_IMAGE {
+                    total.add(Saving {
+                        bytes: c[2].len() as u64,
+                        images: 1,
+                    });
+                }
+            }
+        }
+        for c in data_then_media().captures_iter(&line) {
+            if c[1].len() >= MIN_IMAGE {
+                total.add(Saving {
+                    bytes: c[1].len() as u64,
+                    images: 1,
+                });
+            }
         }
     }
     Ok(total)
@@ -177,54 +232,66 @@ fn stamp(path: &Path) -> Option<(u64, SystemTime)> {
     Some((meta.len(), meta.modified().ok()?))
 }
 
-/// Rewrites one transcript with its images replaced. The new file is written beside the old
-/// one and swapped in only when the old one did not change meanwhile; it keeps the old write
-/// time, so the session does not jump to the top of the client's list.
+fn rewrite(reader: &mut dyn BufRead, writer: &mut dyn Write) -> Result<Saving, String> {
+    let mut total = Saving::default();
+    let mut line = Vec::new();
+    loop {
+        line.clear();
+        if reader
+            .read_until(b'\n', &mut line)
+            .map_err(crate::sessions::err)?
+            == 0
+        {
+            break;
+        }
+        match compress_line(&line) {
+            Some((smaller, saving)) => {
+                total.add(saving);
+                writer.write_all(&smaller)
+            }
+            None => writer.write_all(&line),
+        }
+        .map_err(crate::sessions::err)?;
+    }
+    Ok(total)
+}
+
+/// Rewrites one transcript with its screenshots shrunk. The new file is written beside the
+/// old one and swapped in only when the old one did not change meanwhile; it keeps the old
+/// write time, so the session does not jump to the top of the client's list. A `.zst`
+/// rollout is written compressed again and kept only when it came out smaller.
 pub fn slim_file(path: &Path) -> Result<Saving, String> {
     let before = stamp(path).ok_or("E_PATH")?;
     let temp = PathBuf::from(format!("{}.stacker-slim", path.display()));
     let result = (|| -> Result<Saving, String> {
-        let mut reader = BufReader::with_capacity(
-            1 << 20,
-            fs::File::open(path).map_err(|_| "E_IN_USE".to_string())?,
-        );
-        let mut writer = BufWriter::with_capacity(
-            1 << 20,
-            fs::File::create(&temp).map_err(|e| format!("E_DELETE: {e}"))?,
-        );
-        let mut total = Saving::default();
-        let mut line = Vec::new();
-        loop {
-            line.clear();
-            if reader
-                .read_until(b'\n', &mut line)
-                .map_err(crate::sessions::err)?
-                == 0
-            {
-                break;
-            }
-            match slim_line(&line) {
-                Some((slimmed, saving)) => {
-                    total.add(saving);
-                    writer.write_all(&slimmed)
-                }
-                None => writer.write_all(&line),
-            }
-            .map_err(crate::sessions::err)?;
-        }
-        let file = writer.into_inner().map_err(crate::sessions::err)?;
+        let mut reader =
+            crate::sessions::rollout::open(path).map_err(|_| "E_IN_USE".to_string())?;
+        let out = fs::File::create(&temp).map_err(|e| format!("E_DELETE: {e}"))?;
+        let (total, file) = if crate::sessions::rollout::is_zst(path) {
+            let mut enc = zstd::Encoder::new(out, ZSTD_LEVEL).map_err(crate::sessions::err)?;
+            let total = rewrite(&mut reader, &mut enc)?;
+            (total, enc.finish().map_err(crate::sessions::err)?)
+        } else {
+            let mut writer = BufWriter::with_capacity(1 << 20, out);
+            let total = rewrite(&mut reader, &mut writer)?;
+            (total, writer.into_inner().map_err(crate::sessions::err)?)
+        };
         file.sync_all().map_err(crate::sessions::err)?;
         let _ = file.set_modified(before.1);
+        let written = file.metadata().map(|m| m.len()).unwrap_or(u64::MAX);
         drop(file);
-        if total.images == 0 {
-            return Ok(total);
+        if total.images == 0 || written >= before.0 {
+            return Ok(Saving::default());
         }
         // Written to while it was being read: the client is using it, try another time.
         if stamp(path) != Some(before) {
             return Err("E_IN_USE".into());
         }
         fs::rename(&temp, path).map_err(|_| "E_IN_USE".to_string())?;
-        Ok(total)
+        Ok(Saving {
+            bytes: before.0 - written,
+            images: total.images,
+        })
     })();
     let _ = fs::remove_file(&temp);
     result
@@ -233,81 +300,122 @@ pub fn slim_file(path: &Path) -> Result<Saving, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use base64ct::{Base64, Encoding};
+    use image::{ImageBuffer, Rgb};
 
-    fn run(n: usize) -> String {
-        "QUJD".repeat(n / 4)
+    fn png(width: u32, height: u32) -> String {
+        let img = ImageBuffer::from_fn(width, height, |x, y| {
+            Rgb([(x % 251) as u8, (y % 241) as u8, ((x * y) % 239) as u8])
+        });
+        let mut out = Vec::new();
+        image::DynamicImage::ImageRgb8(img)
+            .write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Png)
+            .unwrap();
+        Base64::encode_string(&out)
+    }
+
+    fn size_of_b64(b64: &str) -> (u32, u32) {
+        let raw = Base64::decode_vec(b64).unwrap();
+        let img = image::load_from_memory(&raw).unwrap();
+        (img.width(), img.height())
+    }
+
+    fn data_url_of(line: &str) -> String {
+        let start = line.find("base64,").unwrap() + 7;
+        let end = start + line[start..].find('"').unwrap();
+        line[start..end].to_string()
     }
 
     #[test]
-    fn a_codex_screenshot_becomes_a_one_pixel_png() {
+    fn a_codex_screenshot_is_fitted_to_what_the_model_is_sent() {
         let line = format!(
-            r#"{{"type":"response_item","payload":{{"output":[{{"type":"input_image","image_url":"data:image/png;base64,{}","detail":"high"}}]}}}}"#,
-            run(8000)
-        );
-        let (out, saving) = slim_line(line.as_bytes()).unwrap();
-        let text = String::from_utf8(out).unwrap();
-        assert!(text.contains(&format!("data:image/png;base64,{}", tiny(b"png").unwrap())));
-        assert!(text.ends_with(r#""detail":"high"}]}}"#));
+            r#"{{"type":"response_item","payload":{{"content":[{{"type":"input_image","image_url":"data:image/png;base64,{}"}}]}}}}"#,
+            png(3000, 2000)
+        ) + "\n";
+        let (out, saving) = compress_line(line.as_bytes()).unwrap();
+        let out = String::from_utf8(out).unwrap();
+        assert!(out.ends_with('\n'));
+        serde_json::from_str::<serde_json::Value>(out.trim_end()).unwrap();
+        assert_eq!(size_of_b64(&data_url_of(&out)), (1152, 768));
         assert_eq!(saving.images, 1);
-        assert_eq!(saving.bytes, (8000 - tiny(b"png").unwrap().len()) as u64);
-        serde_json::from_str::<serde_json::Value>(&text).unwrap();
+        assert!(saving.bytes > 0);
     }
 
     #[test]
-    fn a_claude_screenshot_keeps_its_type_and_shape() {
+    fn a_claude_screenshot_keeps_a_long_edge_of_1568() {
+        let b64 = png(2400, 1200);
         let line = format!(
-            r#"{{"type":"user","message":{{"content":[{{"type":"tool_result","content":[{{"type":"image","source":{{"type":"base64","media_type":"image/jpeg","data":"{}"}}}}]}}]}}}}"#,
-            run(4000)
+            r#"{{"message":{{"content":[{{"type":"image","source":{{"type":"base64","media_type":"image/png","data":"{b64}"}}}}]}}}}"#
         );
-        let (out, _) = slim_line(line.as_bytes()).unwrap();
-        let value: serde_json::Value = serde_json::from_slice(&out).unwrap();
-        let source = &value["message"]["content"][0]["content"][0]["source"];
-        assert_eq!(source["media_type"], "image/jpeg");
-        assert_eq!(source["data"], tiny(b"jpeg").unwrap());
+        let (out, _) = compress_line(line.as_bytes()).unwrap();
+        let out = String::from_utf8(out).unwrap();
+        let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+        let data = v["message"]["content"][0]["source"]["data"]
+            .as_str()
+            .unwrap();
+        assert_eq!(size_of_b64(data), (1568, 784));
     }
 
     #[test]
-    fn small_images_other_files_and_torn_lines_are_left_alone() {
-        let icon = format!(r#"{{"u":"data:image/png;base64,{}"}}"#, run(400));
-        assert!(slim_line(icon.as_bytes()).is_none());
-        let pdf = format!(
-            r#"{{"source":{{"type":"base64","media_type":"application/pdf","data":"{}"}}}}"#,
-            run(8000)
-        );
-        assert!(slim_line(pdf.as_bytes()).is_none());
-        let unknown = format!(r#"{{"u":"data:image/tiff;base64,{}"}}"#, run(8000));
-        assert!(slim_line(unknown.as_bytes()).is_none());
-        let torn = format!(r#"{{"u":"data:image/png;base64,{}"#, run(8000));
-        assert!(slim_line(torn.as_bytes()).is_none());
+    fn a_screenshot_already_small_enough_is_left_alone() {
+        let line = format!(r#"{{"u":"data:image/png;base64,{}"}}"#, png(1200, 700));
+        assert!(compress_line(line.as_bytes()).is_none());
     }
 
     #[test]
-    fn a_transcript_is_rewritten_in_place_with_its_time_and_other_lines_kept() {
+    fn a_torn_line_is_left_alone() {
+        let line = format!(r#"{{"u":"data:image/png;base64,{}""#, png(3000, 2000));
+        assert!(compress_line(line.as_bytes()).is_none());
+    }
+
+    #[test]
+    fn measure_counts_screenshots_without_changing_the_file() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("rollout.jsonl");
-        let image = format!(r#"{{"u":"data:image/png;base64,{}"}}"#, run(8000));
-        let body = format!("{{\"a\":1}}\r\n{image}\n{{\"b\":\"text\"}}\n{{\"torn\":");
-        fs::write(&path, &body).unwrap();
-        let old = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
-        fs::File::options()
+        let path = dir.path().join("r.jsonl");
+        let line = format!(r#"{{"u":"data:image/png;base64,{}"}}"#, png(3000, 2000));
+        std::fs::write(&path, format!("{line}\n{{\"t\":1}}\n")).unwrap();
+        let before = std::fs::read(&path).unwrap();
+        let found = measure(&path).unwrap();
+        assert_eq!(found.images, 1);
+        assert!(found.bytes > 2048);
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+    }
+
+    #[test]
+    fn a_compressed_rollout_is_rewritten_and_still_opens() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("r.jsonl.zst");
+        let line = format!(r#"{{"u":"data:image/png;base64,{}"}}"#, png(3000, 2000));
+        let text = format!("{line}\n{{\"t\":1}}\n");
+        std::fs::write(&path, zstd::encode_all(text.as_bytes(), 3).unwrap()).unwrap();
+        let before = std::fs::metadata(&path).unwrap().len();
+        let saving = slim_file(&path).unwrap();
+        assert_eq!(saving.images, 1);
+        assert!(std::fs::metadata(&path).unwrap().len() < before);
+        let after =
+            String::from_utf8(zstd::decode_all(std::fs::File::open(&path).unwrap()).unwrap())
+                .unwrap();
+        assert_eq!(after.lines().count(), 2);
+        assert!(after.ends_with("{\"t\":1}\n"));
+    }
+
+    #[test]
+    fn a_plain_rollout_keeps_its_line_count_and_write_time() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("r.jsonl");
+        let line = format!(r#"{{"u":"data:image/png;base64,{}"}}"#, png(3000, 2000));
+        std::fs::write(&path, format!("{line}\n{{\"t\":1}}\n")).unwrap();
+        let when =
+            std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
+        std::fs::File::options()
             .write(true)
             .open(&path)
             .unwrap()
-            .set_modified(old)
+            .set_modified(when)
             .unwrap();
-        assert_eq!(measure(&path).unwrap().images, 1);
-
-        let saving = slim_file(&path).unwrap();
-        assert_eq!(saving.images, 1);
-        let after = fs::read_to_string(&path).unwrap();
-        let lines: Vec<&str> = after.split('\n').collect();
-        assert_eq!(lines.len(), body.split('\n').count());
-        assert_eq!(lines[0], "{\"a\":1}\r");
-        assert_eq!(lines[2], "{\"b\":\"text\"}");
-        assert_eq!(lines[3], "{\"torn\":");
-        assert!(after.len() < body.len());
-        assert_eq!(fs::metadata(&path).unwrap().modified().unwrap(), old);
-        assert!(!dir.path().join("rollout.jsonl.stacker-slim").exists());
-        assert_eq!(measure(&path).unwrap(), Saving::default());
+        slim_file(&path).unwrap();
+        let after = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(after.lines().count(), 2);
+        assert_eq!(std::fs::metadata(&path).unwrap().modified().unwrap(), when);
     }
 }

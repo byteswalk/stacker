@@ -375,7 +375,7 @@ fn superseded_releases(dir: &Path) -> Vec<PathBuf> {
 }
 
 /// "v0.3.4-r22" → [0, 3, 4, 22]; a name that does not start with a number is not a version.
-fn version_of(name: &str) -> Option<Vec<u64>> {
+pub(crate) fn version_of(name: &str) -> Option<Vec<u64>> {
     let rest = name.trim_start_matches(['v', 'V']);
     if !rest.starts_with(|c: char| c.is_ascii_digit()) {
         return None;
