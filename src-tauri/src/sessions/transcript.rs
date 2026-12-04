@@ -131,7 +131,10 @@ pub fn session_contains(session: &super::model::Session, needle: &str) -> bool {
 }
 
 pub fn read(agent: Agent, path: &Path) -> Result<(Vec<Message>, bool), String> {
-    let mut complete = fs::metadata(path).map(|m| m.len() <= MAX_FILE).unwrap_or(true);
+    // A compressed rollout's size on disk understates it: its limit is checked on bytes read.
+    let zst = super::rollout::is_zst(path);
+    let mut complete = zst || fs::metadata(path).map(|m| m.len() <= MAX_FILE).unwrap_or(true);
+    let mut read_total = 0u64;
     let mut input = BufReader::new(
         super::rollout::open(path).map_err(|_| "E_NOT_FOUND".to_string())?.take(MAX_FILE),
     );
@@ -146,6 +149,7 @@ pub fn read(agent: Agent, path: &Path) -> Result<(Vec<Message>, bool), String> {
             break;
         }
         line += 1;
+        read_total += n as u64;
         if n as u64 > MAX_LINE {
             complete = false;
             break;
@@ -172,6 +176,9 @@ pub fn read(agent: Agent, path: &Path) -> Result<(Vec<Message>, bool), String> {
             complete = false;
             break;
         }
+    }
+    if zst && read_total >= MAX_FILE {
+        complete = false;
     }
     if messages.is_empty() {
         messages = fallback;

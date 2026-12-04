@@ -519,6 +519,8 @@ fn a_release_folder_without_a_version_is_never_offered() {
 fn a_volume_root_is_read_from_the_path_prefix() {
     assert_eq!(super::scan::volume_root(Path::new(r"C:\Users\x\file-history")), r"C:\");
     assert_eq!(super::scan::volume_root(Path::new(r"\\?\D:\data\x")), r"D:\");
+    assert_eq!(super::scan::volume_root(Path::new(r"\\?\UNC\srv\share\a\b")), r"\\srv\share\");
+    assert_eq!(super::scan::volume_root(Path::new(r"\\srv\share")), r"\\srv\share\");
 }
 
 fn session_card<'a>(scan: &'a super::model::Scan, id: &str) -> &'a super::model::SessionSpace {

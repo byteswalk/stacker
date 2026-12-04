@@ -61,6 +61,11 @@ fn shrink(kind: &[u8], run: &[u8], fit: Fit) -> Option<Vec<u8>> {
         _ => return None,
     };
     let raw = Base64::decode_vec(std::str::from_utf8(run).ok()?).ok()?;
+    // Decoding a huge image can eat gigabytes: read the header first and leave it alone.
+    let (hw, hh) = header_size(&raw, format)?;
+    if !pixels_ok(hw, hh) {
+        return None;
+    }
     let img = image::load_from_memory_with_format(&raw, format).ok()?;
     let (w, h) = target(fit, img.width(), img.height())?;
     let small = img.resize_exact(w, h, FilterType::CatmullRom);
@@ -220,6 +225,9 @@ impl Measure {
         let Some((w, h)) = dimensions(run, format) else {
             return;
         };
+        if !pixels_ok(w, h) {
+            return;
+        }
         if let Some((nw, nh)) = target(fit, w, h) {
             let kept = (nw as f64 * nh as f64) / (w as f64 * h as f64);
             // `shrink` throws away results saving under a fifth, so those are not offered.
@@ -234,9 +242,20 @@ impl Measure {
 /// An image's size from its header, without decoding the pixels.
 fn dimensions(run: &[u8], format: ImageFormat) -> Option<(u32, u32)> {
     let raw = Base64::decode_vec(std::str::from_utf8(run).ok()?).ok()?;
+    header_size(&raw, format)
+}
+
+fn header_size(raw: &[u8], format: ImageFormat) -> Option<(u32, u32)> {
     image::ImageReader::with_format(std::io::Cursor::new(raw), format)
         .into_dimensions()
         .ok()
+}
+
+/// Pictures beyond this many pixels are never decoded.
+const MAX_PIXELS: u64 = 50_000_000;
+
+fn pixels_ok(width: u32, height: u32) -> bool {
+    u64::from(width) * u64::from(height) <= MAX_PIXELS
 }
 
 /// How many screenshots a transcript holds, how many could shrink and by roughly how much,
@@ -410,6 +429,22 @@ mod tests {
     fn a_screenshot_already_small_enough_is_left_alone() {
         let line = format!(r#"{{"u":"data:image/png;base64,{}"}}"#, png(1200, 700));
         assert!(compress_line(line.as_bytes()).is_none());
+    }
+
+    #[test]
+    fn an_image_with_too_many_pixels_is_not_decoded() {
+        assert!(pixels_ok(7000, 7000));
+        assert!(!pixels_ok(8000, 7000));
+        assert!(!pixels_ok(u32::MAX, u32::MAX));
+        // A 10000x10000 PNG header with no pixel data must be skipped, not decoded.
+        let mut raw = vec![0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13];
+        raw.extend_from_slice(b"IHDR");
+        raw.extend_from_slice(&10_000u32.to_be_bytes());
+        raw.extend_from_slice(&10_000u32.to_be_bytes());
+        raw.extend_from_slice(&[8, 2, 0, 0, 0, 0, 0, 0, 0]);
+        raw.resize(MIN_IMAGE + 10, 0);
+        let run = Base64::encode_string(&raw).into_bytes();
+        assert!(shrink(b"png", &run, Fit::Codex).is_none());
     }
 
     #[test]

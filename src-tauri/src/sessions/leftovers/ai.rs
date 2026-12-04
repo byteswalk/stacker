@@ -31,6 +31,22 @@ fn first_names(paths: &[std::path::PathBuf]) -> Vec<String> {
     names
 }
 
+/// The path's last-modified day as YYYY-MM-DD (UTC); `None` when it cannot be read.
+fn modified_date(path: &str) -> Option<String> {
+    let secs = std::fs::metadata(path).ok()?.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?.as_secs();
+    // Civil-from-days (Howard Hinnant).
+    let z = (secs / 86_400) as i64 + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + i64::from(month <= 2);
+    Some(format!("{year:04}-{month:02}-{day:02}"))
+}
+
 type Asked<'a> = (&'a LeftoverItem, Vec<std::path::PathBuf>, String, Vec<String>);
 
 pub fn prompt(items: &[Asked]) -> String {
@@ -42,6 +58,7 @@ pub fn prompt(items: &[Asked]) -> String {
                 "rule": item.label,
                 "path": item.path,
                 "sizeMB": item.bytes / (1 << 20),
+                "modified": modified_date(&item.path),
                 "project": project,
                 "sessions": titles,
                 "names": first_names(paths),
@@ -49,7 +66,8 @@ pub fn prompt(items: &[Asked]) -> String {
         })
         .collect();
     format!(
-        "你是 Windows 开发机的磁盘空间顾问。下面是规则判断为可清理的项目（JSON），清理规则已经确认它们能重新生成。\n\
+        "你是 Windows 开发机的磁盘空间顾问。下面是规则判断为可清理的项目（JSON），含路径、大小和修改时间。\
+         其中构建产物、依赖和缓存都能重新生成；“旧发布版本”是旧的发布包，只作历史留存（规则保留最新 3 个），不能重新生成。\n\
          请只指出其中**不建议删除**的项（比如看起来是唯一的发布包、手工放进去的文件），并给一句理由；\
          看不出问题的项不要输出。也可以对规则认不出的目录给一句说明（keep 为 false）。\n\
          只输出一个 JSON 数组，不要其他文字：[{{\"id\":\"…\",\"keep\":true,\"note\":\"不超过 30 字\"}}]。\n\n{}",
@@ -141,5 +159,10 @@ mod tests {
         let text = prompt(&[(&item, vec![dir.path().join("rel")], "datluma".into(), vec!["重构方案".into()])]);
         assert!(text.contains("secret.txt") && text.contains("v1") && text.contains("datluma"));
         assert!(!text.contains("TOP-SECRET"));
+        assert!(text.contains("旧发布版本") && text.contains("不能重新生成"));
+        assert!(!text.contains("都能重新生成，"));
+        let day = text.split("\"modified\": \"").nth(1).expect("modified date").split('"').next().unwrap();
+        assert!(day.len() == 10 && day.as_bytes()[4] == b'-' && day.as_bytes()[7] == b'-', "{day}");
+        assert_eq!(modified_date("Z:/definitely/missing"), None);
     }
 }

@@ -800,6 +800,9 @@ pub(super) fn volume_root(path: &Path) -> String {
             _ => break,
         }
     }
+    if let Some(unc) = root.strip_prefix(r"\\?\UNC\") {
+        return format!(r"\\{unc}");
+    }
     match root.strip_prefix(r"\\?\") {
         Some(rest) => rest.to_string(),
         None => root,
