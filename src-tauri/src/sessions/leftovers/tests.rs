@@ -3,6 +3,7 @@ use super::scan::{norm, scan_with, why_skipped, Env, ORPHAN_KEY};
 use super::settings::Settings;
 use crate::sessions::catalog::tests_support::session;
 use crate::sessions::model::{Agent, ProjectRef, Session};
+use base64ct::Encoding;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
@@ -314,9 +315,16 @@ fn screenshots_are_offered_only_when_slimming_is_on() {
     let project = m.root.join("projects").join("ui");
     fs::create_dir_all(&project).unwrap();
     let transcript = m.root.join("codex").join("sessions").join("rollout.jsonl");
+    let picture = image::ImageBuffer::from_fn(3000, 2000, |x, y| {
+        image::Rgb([(x % 251) as u8, (y % 241) as u8, ((x * y) % 239) as u8])
+    });
+    let mut png = Vec::new();
+    image::DynamicImage::ImageRgb8(picture)
+        .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+        .unwrap();
     let image = format!(
         r#"{{"u":"data:image/png;base64,{}"}}"#,
-        "QUJD".repeat(300_000)
+        base64ct::Base64::encode_string(&png)
     );
     write(&transcript, 0, NOW - 40 * DAY);
     fs::write(&transcript, format!("{image}\n")).unwrap();

@@ -135,18 +135,18 @@ fn temp_folders(temp_claude: &Path) -> HashMap<String, Vec<PathBuf>> {
 }
 
 /// A transcript's size and write time when it was measured, and what slimming it saves.
-type Measured = HashMap<PathBuf, (u64, SystemTime, slim::Saving)>;
+type Measured = HashMap<PathBuf, (u64, SystemTime, slim::Measure)>;
 
 static MEASURED: Mutex<Option<Measured>> = Mutex::new(None);
 
 /// What slimming a transcript saves, remembered while the file does not change: reading
 /// gigabytes of transcripts again on every scan is what makes a scan slow.
-fn images_in(path: &Path) -> slim::Saving {
+fn images_in(path: &Path) -> slim::Measure {
     let Some(stamp) = std::fs::metadata(path)
         .ok()
         .and_then(|m| Some((m.len(), m.modified().ok()?)))
     else {
-        return slim::Saving::default();
+        return slim::Measure::default();
     };
     if let Ok(guard) = MEASURED.lock() {
         if let Some((len, at, saving)) = guard.as_ref().and_then(|map| map.get(path)) {
@@ -494,9 +494,9 @@ pub fn scan_with(sessions: &[Session], settings: &Settings, env: &Env) -> Scan {
                 for transcript in std::iter::once(&session.path).chain(&session.copies) {
                     let path = PathBuf::from(transcript);
                     let found = images_in(&path);
-                    if found.images > 0 {
-                        saving.bytes += found.bytes;
-                        saving.images += found.images;
+                    if found.shrinkable > 0 {
+                        saving.bytes += found.estimate;
+                        saving.images += found.shrinkable;
                         files.push(path);
                         touched = true;
                     }
@@ -508,7 +508,7 @@ pub fn scan_with(sessions: &[Session], settings: &Settings, env: &Env) -> Scan {
                 LeftoverKind::Images,
                 "images",
                 "旧会话里的截图".into(),
-                "把会话记录里的截图换成 1 像素小图，文字全部保留，照样能查看和续聊。",
+                "把会话记录里过大的截图缩到模型实际收到的尺寸，文字全部保留，照样能查看和续聊。",
                 format!("{count} 个会话 · {} 张截图", saving.images),
                 (saving.bytes, saving.images),
                 true,

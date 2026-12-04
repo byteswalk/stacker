@@ -192,11 +192,55 @@ fn memchr(haystack: &[u8], needle: &[u8]) -> bool {
     haystack.windows(needle.len()).any(|w| w == needle)
 }
 
-/// How many screenshots a transcript holds and their base64 bytes, without changing it.
-pub fn measure(path: &Path) -> std::io::Result<Saving> {
+/// What a transcript's screenshots are and what shrinking them would roughly save.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Measure {
+    /// Base64 bytes of every screenshot found (at least `MIN_IMAGE`).
+    pub bytes: u64,
+    pub images: u64,
+    /// Screenshots `target` would make smaller (PNG/JPEG only, bigger than the model's size).
+    pub shrinkable: u64,
+    /// Rough bytes saved: the run length times the share of pixels dropped, summed.
+    pub estimate: u64,
+}
+
+impl Measure {
+    fn note(&mut self, kind: &[u8], run: &[u8], fit: Fit) {
+        if run.len() < MIN_IMAGE {
+            return;
+        }
+        self.bytes += run.len() as u64;
+        self.images += 1;
+        let format = match kind.to_ascii_lowercase().as_slice() {
+            b"png" => ImageFormat::Png,
+            b"jpeg" | b"jpg" => ImageFormat::Jpeg,
+            _ => return,
+        };
+        let Some((w, h)) = dimensions(run, format) else {
+            return;
+        };
+        if let Some((nw, nh)) = target(fit, w, h) {
+            self.shrinkable += 1;
+            let kept = (nw as f64 * nh as f64) / (w as f64 * h as f64);
+            self.estimate += (run.len() as f64 * (1.0 - kept)) as u64;
+        }
+    }
+}
+
+/// An image's size from its header, without decoding the pixels.
+fn dimensions(run: &[u8], format: ImageFormat) -> Option<(u32, u32)> {
+    let raw = Base64::decode_vec(std::str::from_utf8(run).ok()?).ok()?;
+    image::ImageReader::with_format(std::io::Cursor::new(raw), format)
+        .into_dimensions()
+        .ok()
+}
+
+/// How many screenshots a transcript holds, how many could shrink and by roughly how much,
+/// without changing it.
+pub fn measure(path: &Path) -> std::io::Result<Measure> {
     let mut reader = crate::sessions::rollout::open(path)?;
     let mut line = Vec::new();
-    let mut total = Saving::default();
+    let mut total = Measure::default();
     loop {
         line.clear();
         if reader.read_until(b'\n', &mut line)? == 0 {
@@ -205,23 +249,14 @@ pub fn measure(path: &Path) -> std::io::Result<Saving> {
         if !may_hold_images(&line) {
             continue;
         }
-        for re in [data_url(), media_then_data()] {
-            for c in re.captures_iter(&line) {
-                if c[2].len() >= MIN_IMAGE {
-                    total.add(Saving {
-                        bytes: c[2].len() as u64,
-                        images: 1,
-                    });
-                }
-            }
+        for c in data_url().captures_iter(&line) {
+            total.note(&c[1], &c[2], Fit::Codex);
+        }
+        for c in media_then_data().captures_iter(&line) {
+            total.note(&c[1], &c[2], Fit::Claude);
         }
         for c in data_then_media().captures_iter(&line) {
-            if c[1].len() >= MIN_IMAGE {
-                total.add(Saving {
-                    bytes: c[1].len() as u64,
-                    images: 1,
-                });
-            }
+            total.note(&c[2], &c[1], Fit::Claude);
         }
     }
     Ok(total)
@@ -377,6 +412,8 @@ mod tests {
         let before = std::fs::read(&path).unwrap();
         let found = measure(&path).unwrap();
         assert_eq!(found.images, 1);
+        assert_eq!(found.shrinkable, 1);
+        assert!(found.estimate > 0);
         assert!(found.bytes > 2048);
         assert_eq!(std::fs::read(&path).unwrap(), before);
     }
@@ -417,5 +454,18 @@ mod tests {
         let after = std::fs::read_to_string(&path).unwrap();
         assert_eq!(after.lines().count(), 2);
         assert_eq!(std::fs::metadata(&path).unwrap().modified().unwrap(), when);
+    }
+
+    #[test]
+    fn a_transcript_already_shrunk_has_nothing_left_to_shrink() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("r.jsonl");
+        let line = format!(r#"{{"u":"data:image/png;base64,{}"}}"#, png(3000, 2000));
+        std::fs::write(&path, format!("{line}\n{{\"t\":1}}\n")).unwrap();
+        slim_file(&path).unwrap();
+        let found = measure(&path).unwrap();
+        assert_eq!(found.images, 1);
+        assert_eq!(found.shrinkable, 0);
+        assert_eq!(found.estimate, 0);
     }
 }
