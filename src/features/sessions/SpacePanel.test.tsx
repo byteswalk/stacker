@@ -85,5 +85,15 @@ describe("SpacePanel", () => {
     expect(card("safe").querySelector<HTMLInputElement>("input")!.disabled).toBe(true);
     expect(card("交接文档").classList.contains("inuse")).toBe(true);
   });
+
+  it("drops a ticked item the next scan no longer lists", async () => {
+    const box = host.querySelector<HTMLInputElement>("input[type=checkbox][aria-label=datluma]")!;
+    await act(async () => { box.click(); });
+    expect(host.textContent).toContain("已选 1 项");
+    const gone: SpaceReport = { ...report, shared: [{ ...report.shared[0], items: [{ ...report.shared[0].items[0], id: "k|Build|other" }] }] };
+    vi.mocked(invoke).mockImplementation(async (command: string) => (command === "leftovers_scan" ? gone : null));
+    await act(async () => { host.querySelector<HTMLButtonElement>("button[aria-label=重新扫描]")!.click(); });
+    expect(host.textContent).toContain("还没选");
+  });
 });
 

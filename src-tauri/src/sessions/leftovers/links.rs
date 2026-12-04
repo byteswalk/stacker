@@ -2,7 +2,7 @@
 //! opened in a folder that only holds projects, and every Antigravity session (it records no
 //! folder), works in the projects of the files it read or wrote.
 
-use super::scan::{inside, norm, why_skipped, Env};
+use super::scan::{inside, lexical, norm, plain_component, why_skipped, Env};
 use crate::sessions::model::{Agent, Session};
 use regex::Regex;
 use serde_json::Value;
@@ -20,7 +20,8 @@ const MAX_UP: usize = 12;
 
 /// The nearest folder at or above `path` that holds a project marker.
 pub fn project_of(path: &Path, env: &Env) -> Option<PathBuf> {
-    let mut dir = if path.is_dir() { path.to_path_buf() } else { path.parent()?.to_path_buf() };
+    let path = lexical(path);
+    let mut dir = if path.is_dir() { path } else { path.parent()?.to_path_buf() };
     for _ in 0..MAX_UP {
         // A folder the session has since removed (or never created) has no marker; look above it.
         if !dir.exists() {
@@ -50,16 +51,18 @@ fn decode(value: &Value) -> Option<String> {
 
 fn absolute(text: &str, base: Option<&str>) -> Option<PathBuf> {
     let path = PathBuf::from(text.trim());
-    if path.is_absolute() {
-        Some(path)
+    let joined = if path.is_absolute() {
+        path
     } else {
-        base.map(|b| Path::new(b).join(path))
-    }
+        Path::new(base?).join(path)
+    };
+    Some(lexical(&joined))
 }
 
 /// The transcript file `touched` reads.
 fn source(session: &Session, env: &Env) -> PathBuf {
     match session.agent {
+        Agent::Antigravity if !plain_component(&session.native_id) => PathBuf::new(),
         Agent::Antigravity => {
             let logs = env.brain.join(&session.native_id).join(".system_generated").join("logs");
             let full = logs.join("transcript_full.jsonl");
@@ -189,7 +192,7 @@ pub fn link(sessions: &[Session], env: &Env) -> Vec<(String, Vec<PathBuf>)> {
         .iter()
         .filter(|s| matches!(s.agent, Agent::Claude | Agent::Codex | Agent::Antigravity))
         .map(|s| {
-            let cwd = PathBuf::from(&s.project.path);
+            let cwd = lexical(Path::new(&s.project.path));
             let mut roots: BTreeSet<PathBuf> = BTreeSet::new();
             let own = (!s.project.path.is_empty()).then(|| project_of(&cwd, env)).flatten();
             let inside_cwd = |p: &Path| s.project.path.is_empty() || inside(&norm(p), &norm(&cwd));
@@ -397,6 +400,46 @@ mod tests {
         let verbatim = PathBuf::from(format!(r"\\?\{}", parent.display()));
         let links = link(&[at(Agent::Claude, "s5", &verbatim, &transcript)], &e);
         assert_eq!(links, vec![("s5".to_string(), vec![a])]);
+    }
+
+    #[test]
+    fn a_relative_workdir_climbing_out_links_the_same_project_as_its_absolute_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let e = env(dir.path());
+        let app = project(dir.path(), "work/app", "package.json");
+        let other = project(dir.path(), "work/other", "Cargo.toml");
+        let parent = dir.path().join("work");
+        fs::create_dir_all(dir.path().join("codex")).unwrap();
+        let call = |workdir: &str| {
+            let args = serde_json::json!({"cmd": "ls", "workdir": workdir}).to_string();
+            serde_json::json!({"type": "response_item", "payload": {"type": "function_call", "name": "shell", "arguments": args}}).to_string()
+        };
+        let ctx = serde_json::json!({"type": "turn_context", "payload": {"cwd": app}}).to_string();
+        let relative = dir.path().join("codex").join("r1.jsonl");
+        fs::write(&relative, format!("{ctx}\n{}\n", call(r"..\other"))).unwrap();
+        let absolute = dir.path().join("codex").join("r2.jsonl");
+        fs::write(&absolute, format!("{}\n", call(&other.to_string_lossy()))).unwrap();
+        let links = link(
+            &[at(Agent::Codex, "r1", &parent, &relative), at(Agent::Codex, "r2", &parent, &absolute)],
+            &e,
+        );
+        let keys: Vec<Vec<String>> = links.iter().map(|(_, roots)| roots.iter().map(|r| norm(r)).collect()).collect();
+        assert_eq!(keys, vec![vec![norm(&other)], vec![norm(&other)]]);
+        assert!(links.iter().all(|(_, roots)| roots[0].to_string_lossy() == lexical(&other).to_string_lossy()));
+    }
+
+    #[test]
+    fn lexical_resolves_dots_without_climbing_past_the_root() {
+        assert_eq!(lexical(Path::new(r"D:\w\app\..\other\.\x")), PathBuf::from(r"D:\w\other\x"));
+        assert_eq!(lexical(Path::new(r"D:\..\w")), PathBuf::from(r"D:\w"));
+    }
+
+    #[test]
+    fn an_antigravity_id_that_climbs_out_reads_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let e = env(dir.path());
+        let s = at(Agent::Antigravity, "..", Path::new(""), &dir.path().join("g.db"));
+        assert_eq!(source(&s, &e), PathBuf::new());
     }
 
     #[test]

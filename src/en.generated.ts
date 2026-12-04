@@ -3777,4 +3777,6 @@ export const GENERATED_EN: Record<string, string> = {
   "等 {n} 个会话": "and {n} more sessions",
   "压缩截图": "Compress screenshots",
   "会影响：": "Affects: ",
+  "把会话记录里的截图缩小到模型实际接收的尺寸（Claude 长边 1568，Codex 短边 768），格式不变、文字全留，模型看到的内容不变。": "Shrinks screenshots in transcripts to the size the model receives (Claude: long edge 1568; Codex: short edge 768), in the same format with all text kept; what the model sees does not change.",
+  "是桌面或下载文件夹": "It is the Desktop or Downloads folder",
 };

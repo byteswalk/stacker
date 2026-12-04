@@ -81,6 +81,47 @@ pub fn images_in(path: &Path) -> Measure {
     found
 }
 
+/// Records that slimming the transcript as it is now frees nothing more, so the next scan does
+/// not offer it again. The mark goes when the file changes.
+pub fn mark_spent(path: &Path) {
+    let Some((len, modified)) = stamp(path) else {
+        return;
+    };
+    let key = path.to_string_lossy().to_lowercase();
+    let known = CACHE.lock().ok().and_then(|guard| {
+        guard
+            .as_ref()?
+            .get(&key)
+            .filter(|e| e.len == len && e.modified == modified)
+            .cloned()
+    });
+    let entry = match known {
+        Some(entry) => entry,
+        None => {
+            let Ok(found) = slim::measure(path) else { return };
+            Entry {
+                path: path.to_string_lossy().into_owned(),
+                len,
+                modified,
+                bytes: found.bytes,
+                images: found.images,
+                shrinkable: 0,
+                estimate: 0,
+            }
+        }
+    };
+    if let Ok(mut guard) = CACHE.lock() {
+        guard.get_or_insert_with(HashMap::new).insert(
+            key,
+            Entry {
+                shrinkable: 0,
+                estimate: 0,
+                ..entry
+            },
+        );
+    }
+}
+
 /// Writes the cache back, dropping transcripts that are gone.
 pub fn save() {
     let Ok(mut guard) = CACHE.lock() else { return };
@@ -94,5 +135,36 @@ pub fn save() {
         if std::fs::write(&temp, bytes).is_ok() {
             let _ = std::fs::rename(temp, file());
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use base64ct::{Base64, Encoding};
+
+    fn big_png() -> String {
+        let img = image::ImageBuffer::from_fn(3000, 2000, |x, y| {
+            image::Rgb([(x % 251) as u8, (y % 241) as u8, ((x * y) % 239) as u8])
+        });
+        let mut out = Vec::new();
+        image::DynamicImage::ImageRgb8(img)
+            .write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Png)
+            .unwrap();
+        Base64::encode_string(&out)
+    }
+
+    #[test]
+    fn a_transcript_marked_spent_is_not_offered_until_it_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("spent.jsonl");
+        let line = format!(r#"{{"u":"data:image/png;base64,{}"}}"#, big_png());
+        std::fs::write(&path, format!("{line}\n")).unwrap();
+        assert_eq!(images_in(&path).shrinkable, 1);
+        mark_spent(&path);
+        let after = images_in(&path);
+        assert_eq!((after.images, after.shrinkable, after.estimate), (1, 0, 0));
+        std::fs::write(&path, format!("{line}\n{{\"t\":1}}\n")).unwrap();
+        assert_eq!(images_in(&path).shrinkable, 1);
     }
 }

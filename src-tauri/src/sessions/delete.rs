@@ -378,7 +378,33 @@ fn delete_codex(
         "thread/delete",
         serde_json::json!({ "threadId": session.native_id }),
     )?;
-    if Path::new(&session.path).exists() {
+    finish_codex_delete(root, session)
+}
+
+/// A recorded rollout path and its other spelling: Codex names `<name>.jsonl` in its
+/// database while the file may have become `<name>.jsonl.zst`, or the other way round.
+fn rollout_spellings(path: &str) -> Vec<PathBuf> {
+    let path = path.trim_start_matches(r"\\?\");
+    if path.is_empty() {
+        return Vec::new();
+    }
+    let other = match path.strip_suffix(".zst") {
+        Some(plain) => plain.to_string(),
+        None => format!("{path}.zst"),
+    };
+    vec![PathBuf::from(path), PathBuf::from(other)]
+}
+
+/// After Codex deleted the threads: removes any rollout file it left behind under either
+/// spelling, then checks that none of them is still there.
+fn finish_codex_delete(root: &Path, session: &Session) -> Result<(), String> {
+    let left: Vec<PathBuf> = std::iter::once(session.path.as_str())
+        .chain(session.children.iter().map(|c| c.path.as_str()))
+        .flat_map(rollout_spellings)
+        .filter(|p| p.exists())
+        .collect();
+    delete_files(&left, root)?;
+    if left.iter().any(|p| p.exists()) {
         Err("E_VERIFY".into())
     } else {
         Ok(())
@@ -533,6 +559,40 @@ mod tests {
             claude: root.to_string_lossy().into_owned(),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn a_codex_rollout_left_as_zst_is_removed_and_verified() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join(".codex");
+        let day = root.join("sessions").join("2026").join("12").join("01");
+        fs::create_dir_all(&day).unwrap();
+        let packed = day.join("rollout-1.jsonl.zst");
+        fs::write(&packed, b"x").unwrap();
+        let mut s = super::super::catalog::tests_support::session("codex:1");
+        s.agent = Agent::Codex;
+        s.path = packed.to_string_lossy().into_owned();
+        finish_codex_delete(&root, &s).unwrap();
+        assert!(!packed.exists());
+        // Recorded as the plain name while the file is the compressed one.
+        fs::write(&packed, b"x").unwrap();
+        s.path = day.join("rollout-1.jsonl").to_string_lossy().into_owned();
+        finish_codex_delete(&root, &s).unwrap();
+        assert!(!packed.exists());
+    }
+
+    #[test]
+    fn a_codex_rollout_outside_the_store_is_not_removed() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join(".codex");
+        fs::create_dir_all(&root).unwrap();
+        let stray = dir.path().join("elsewhere.jsonl.zst");
+        fs::write(&stray, b"x").unwrap();
+        let mut s = super::super::catalog::tests_support::session("codex:2");
+        s.agent = Agent::Codex;
+        s.path = stray.to_string_lossy().into_owned();
+        assert_eq!(finish_codex_delete(&root, &s), Err("E_LINK".to_string()));
+        assert!(stray.exists());
     }
 
     #[test]

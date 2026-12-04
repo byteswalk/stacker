@@ -663,3 +663,56 @@ fn image_sizes_of_a_compressed_record_never_exceed_the_file() {
     fs::write(&zst, vec![0u8; 1000]).unwrap();
     assert_eq!(super::scan::on_disk(&zst, 400, 40), (300, 30));
 }
+
+#[test]
+fn a_session_at_work_in_an_outer_project_blocks_the_nested_one() {
+    let m = machine();
+    let outer = m.root.join("projects").join("mono");
+    let inner = outer.join("web");
+    write(&outer.join("package.json"), 10, NOW - 20 * DAY);
+    write(&inner.join("package.json"), 10, NOW - 20 * DAY);
+    write(
+        &inner.join("node_modules").join("a").join("index.js"),
+        2 * MB,
+        NOW - 20 * DAY,
+    );
+    let sessions = vec![
+        work(Agent::Codex, "a", &outer, NOW - 60),
+        work(Agent::Claude, "b", &inner, NOW - 20 * DAY),
+    ];
+    let scan = scan_with(&sessions, &Settings::default(), &m.env);
+    let card = shared(&scan, &inner.to_string_lossy());
+    assert!(card.in_use);
+    assert!(!card.items.is_empty());
+    assert!(card.items.iter().all(|i| {
+        i.blocked.as_deref() == Some(super::scan::BLOCK_PROJECT_IN_USE) && !i.recommended
+    }));
+}
+
+#[test]
+fn the_desktop_and_downloads_themselves_are_not_projects() {
+    let m = machine();
+    let home = m.root.join("home");
+    write(&home.join("Desktop").join("package.json"), 10, NOW);
+    write(&home.join("Downloads").join("package.json"), 10, NOW);
+    write(&home.join("Desktop").join("real").join("package.json"), 10, NOW);
+    assert_eq!(
+        why_skipped(&home.join("Desktop"), &m.env),
+        Some("是桌面或下载文件夹")
+    );
+    assert_eq!(
+        why_skipped(&home.join("Downloads"), &m.env),
+        Some("是桌面或下载文件夹")
+    );
+    assert_eq!(why_skipped(&home.join("Desktop").join("real"), &m.env), None);
+    let stray = super::links::project_of(&home.join("Downloads").join("setup.exe"), &m.env);
+    assert_eq!(stray, None);
+}
+
+#[test]
+fn only_one_cleaning_runs_at_a_time() {
+    let first = super::clean::take_turn().expect("nothing else is cleaning");
+    assert!(super::clean::take_turn().is_none());
+    drop(first);
+    assert!(super::clean::take_turn().is_some());
+}

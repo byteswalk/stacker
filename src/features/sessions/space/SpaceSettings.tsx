@@ -50,7 +50,7 @@ export function SpaceSettings({ settings, onSaved, onClose }: Props) {
     <div className="leftovers-settings sp-settings">
       <label>{t("项目闲置")} <Days value={draft.inactiveDays} label={t("项目闲置天数")} onChange={(inactiveDays) => setDraft({ ...draft, inactiveDays })} /> {t("天后清编译产物和临时目录")}</label>
       <label>{t("检查点保留")} <Days value={draft.checkpointDays} label={t("检查点保留天数")} onChange={(checkpointDays) => setDraft({ ...draft, checkpointDays })} /> {t("天")}</label>
-      <label title={t("把会话记录里的截图换成 1 像素小图，文字全部保留，照样能查看和续聊。")}>
+      <label title={t("把会话记录里的截图缩小到模型实际接收的尺寸（Claude 长边 1568，Codex 短边 768），格式不变、文字全留，模型看到的内容不变。")}>
         <input type="checkbox" checked={draft.slim} onChange={(e) => setDraft({ ...draft, slim: e.target.checked })} /> {t("自动压缩旧会话的截图")}
       </label>
       <label className="sp-settings-sub">

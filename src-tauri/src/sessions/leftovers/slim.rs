@@ -15,6 +15,7 @@ use regex::bytes::{Captures, Regex};
 use std::fs;
 use std::io::{BufRead, BufWriter, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::OnceLock;
 use std::time::SystemTime;
 
@@ -300,11 +301,22 @@ fn rewrite(reader: &mut dyn BufRead, writer: &mut dyn Write) -> Result<Saving, S
 /// rollout is written compressed again and kept only when it came out smaller.
 pub fn slim_file(path: &Path) -> Result<Saving, String> {
     let before = stamp(path).ok_or("E_PATH")?;
-    let temp = PathBuf::from(format!("{}.stacker-slim", path.display()));
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let temp = PathBuf::from(format!(
+        "{}.stacker-slim-{}-{}",
+        path.display(),
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
+    // A name nobody else holds: a file already there is not ours to write over or remove.
+    let out = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&temp)
+        .map_err(|e| format!("E_DELETE: {e}"))?;
     let result = (|| -> Result<Saving, String> {
         let mut reader =
             crate::sessions::rollout::open(path).map_err(|_| "E_IN_USE".to_string())?;
-        let out = fs::File::create(&temp).map_err(|e| format!("E_DELETE: {e}"))?;
         let (total, file) = if crate::sessions::rollout::is_zst(path) {
             let mut enc = zstd::Encoder::new(out, ZSTD_LEVEL).map_err(crate::sessions::err)?;
             let total = rewrite(&mut reader, &mut enc)?;

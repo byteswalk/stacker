@@ -64,6 +64,7 @@ impl Env {
             Some(std::env::temp_dir()),
             Some(PathBuf::from(&roots.claude)),
             Some(PathBuf::from(&roots.codex)),
+            (!roots.antigravity.is_empty()).then(|| PathBuf::from(&roots.antigravity).join("brain")),
         ]
         .into_iter()
         .flatten()
@@ -94,8 +95,28 @@ pub(super) fn on_disk(path: &Path, bytes: u64, estimate: u64) -> (u64, u64) {
     (scale(bytes), scale(estimate))
 }
 
+/// `.` and `..` resolved without touching the disk; the prefix and root stay.
+pub(super) fn lexical(path: &Path) -> PathBuf {
+    use std::path::Component;
+    let mut out = PathBuf::new();
+    for part in path.components() {
+        match part {
+            Component::CurDir => {}
+            Component::ParentDir => match out.components().next_back() {
+                Some(Component::Normal(_)) => {
+                    out.pop();
+                }
+                Some(Component::Prefix(_) | Component::RootDir) => {}
+                _ => out.push(".."),
+            },
+            other => out.push(other.as_os_str()),
+        }
+    }
+    out
+}
+
 pub(super) fn norm(path: &Path) -> String {
-    let text = path.to_string_lossy().replace('/', "\\");
+    let text = lexical(path).to_string_lossy().replace('/', "\\");
     text.strip_prefix("\\\\?\\")
         .unwrap_or(&text)
         .trim_end_matches('\\')
@@ -121,6 +142,16 @@ pub fn why_skipped(path: &Path, env: &Env) -> Option<&'static str> {
     if inside(&norm(&env.home), &here) {
         return Some("是用户主目录或它的上级");
     }
+    // Only the folders themselves: a real project inside one still counts.
+    let gathering = [
+        Some(env.home.join("Desktop")),
+        Some(env.home.join("Downloads")),
+        dirs::desktop_dir(),
+        dirs::download_dir(),
+    ];
+    if gathering.iter().flatten().any(|dir| norm(dir) == here) {
+        return Some("是桌面或下载文件夹");
+    }
     let protected = env.protected.iter().map(|root| norm(root));
     for root in protected {
         if inside(&here, &root) || inside(&root, &here) {
@@ -143,7 +174,7 @@ fn is_session_id(name: &str) -> bool {
 }
 
 /// One path component that cannot leave the folder it is joined to.
-fn plain_component(name: &str) -> bool {
+pub(super) fn plain_component(name: &str) -> bool {
     !name.is_empty() && name != "." && name != ".." && !name.contains(['/', '\\', ':'])
 }
 
@@ -333,6 +364,13 @@ pub fn scan_with(sessions: &[Session], settings: &Settings, env: &Env) -> Scan {
         results.into_inner().unwrap_or_default()
     };
 
+    // A project is in use when a session is at work in it or in a project around it.
+    let at_work: Vec<&String> = groups
+        .iter()
+        .filter(|g| g.sessions.iter().any(|s| s.updated_at + IN_USE_SECONDS >= env.now))
+        .map(|g| &g.key)
+        .collect();
+
     let mut operations = HashMap::new();
     let mut shared = Vec::new();
     for ((group, skip), junk) in groups.iter().zip(&skipped).zip(junk) {
@@ -367,10 +405,7 @@ pub fn scan_with(sessions: &[Session], settings: &Settings, env: &Env) -> Scan {
         let last_activity = sessions_newest.max(builds_newest);
         let active = last_activity >= inactive_after;
 
-        let in_use = group
-            .sessions
-            .iter()
-            .any(|s| s.updated_at + IN_USE_SECONDS >= env.now);
+        let in_use = at_work.iter().any(|root| inside(&group.key, root));
         let mut builder = Builder {
             key: group.key.clone(),
             items: Vec::new(),

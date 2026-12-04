@@ -18,9 +18,13 @@ pub fn due(settings: &super::settings::Settings, now: u64) -> bool {
 fn run_once(app: &tauri::AppHandle) {
     let mut settings = super::settings::load();
     let now = crate::sessions::now();
-    if !due(&settings, now) || super::clean::busy() {
+    if !due(&settings, now) {
         return;
     }
+    // A cleaning started by hand is running: look again next time.
+    let Some(_turn) = super::clean::take_turn() else {
+        return;
+    };
     let outcome = super::scan::run().map(|scan| {
         let items: Vec<_> = scan
             .report

@@ -6,9 +6,12 @@ use crate::sessions::footprint::ledger::ItemPaths;
 use crate::space_analysis::protection::{Protection, REASON_PROTECTED};
 use serde::Serialize;
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 
 const PREVIEW_SECONDS: u64 = 600;
+/// A screenshot pass freeing less than this is not offered again for the same file.
+const SPENT_BELOW: u64 = 1 << 20;
 
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -27,6 +30,25 @@ struct Stored {
 
 static PREVIEWS: Mutex<Option<HashMap<String, Stored>>> = Mutex::new(None);
 static JOB: Mutex<Option<CleanupJob>> = Mutex::new(None);
+/// Held by whichever cleaning runs, by hand or by itself; only one at a time.
+static CLEANING: AtomicBool = AtomicBool::new(false);
+
+/// The right to clean, given back when dropped.
+pub struct Turn(());
+
+impl Drop for Turn {
+    fn drop(&mut self) {
+        CLEANING.store(false, Ordering::SeqCst);
+    }
+}
+
+/// Takes the right to clean, or `None` while another cleaning runs.
+pub fn take_turn() -> Option<Turn> {
+    CLEANING
+        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+        .ok()
+        .map(|_| Turn(()))
+}
 
 fn token() -> String {
     use std::hash::{BuildHasher, Hasher};
@@ -130,7 +152,6 @@ pub fn verify(
 
 /// Cleans one item. A folder that cannot go (a file in use) does not stop the others.
 fn clean_one(
-    item: &LeftoverItem,
     operation: &Operation,
     protection: &Protection,
 ) -> (u64, Vec<String>) {
@@ -143,7 +164,14 @@ fn clean_one(
         }
         if operation.slim {
             match super::slim::slim_file(path) {
-                Ok(saving) => freed += saving.bytes,
+                Ok(saving) => {
+                    // Measuring and shrinking can disagree on an image; one pass that frees
+                    // next to nothing means the rest will not shrink either.
+                    if saving.bytes < SPENT_BELOW {
+                        super::image_cache::mark_spent(path);
+                    }
+                    freed += saving.bytes;
+                }
                 Err(code) => failures.push(code),
             }
             continue;
@@ -162,7 +190,6 @@ fn clean_one(
             }
         }
     }
-    let _ = item;
     (freed, failures)
 }
 
@@ -211,7 +238,7 @@ pub fn run_items_with(
             publish(&state);
             continue;
         }
-        let (freed, failures) = clean_one(&item, &operation, protection);
+        let (freed, failures) = clean_one(&operation, protection);
         state.freed += freed;
         let all_failed = !failures.is_empty() && freed == 0;
         state.items.push(CleanupItemResult {
@@ -249,10 +276,6 @@ pub fn job() -> Option<CleanupJob> {
     JOB.lock().ok().and_then(|j| j.clone())
 }
 
-pub fn busy() -> bool {
-    job().is_some_and(|j| matches!(j.state.as_str(), "verifying" | "running"))
-}
-
 pub fn preview(ids: Vec<String>) -> Result<LeftoverPreview, String> {
     let scan = super::scan::cached(false)?;
     preview_with(&scan, ids)
@@ -260,9 +283,7 @@ pub fn preview(ids: Vec<String>) -> Result<LeftoverPreview, String> {
 
 /// Starts the job; the fresh scan and the checks run in the background.
 pub fn execute(token: String) -> Result<CleanupJob, String> {
-    if busy() {
-        return Err("E_BUSY".into());
-    }
+    let turn = take_turn().ok_or("E_BUSY")?;
     let stored = PREVIEWS
         .lock()
         .map_err(crate::sessions::err)?
@@ -280,6 +301,7 @@ pub fn execute(token: String) -> Result<CleanupJob, String> {
     publish(&started);
     let mut failed = started.clone();
     std::thread::spawn(move || {
+        let _turn = turn;
         let checked = super::scan::run().and_then(|scan| verify(&scan, &stored.ids, &stored.bytes));
         match checked {
             Ok(items) => {

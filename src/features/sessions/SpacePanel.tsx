@@ -37,7 +37,14 @@ export function SpacePanel() {
 
   const load = useCallback(async (refresh: boolean) => {
     setLoading(true);
-    try { setReport(await scanLeftovers(refresh)); setError(""); } catch (e) { setError(errorMessage(e)); } finally { setLoading(false); }
+    try {
+      const next = await scanLeftovers(refresh);
+      setReport(next);
+      // A ticked item the new report no longer lists cannot be cleaned or counted.
+      const ids = new Set([...next.shared.flatMap((p) => p.items), ...next.sessions.flatMap((s) => s.items)].map((i) => i.id));
+      setPicked((now) => { const kept = [...now].filter((id) => ids.has(id)); return kept.length === now.size ? now : new Set(kept); });
+      setError("");
+    } catch (e) { setError(errorMessage(e)); } finally { setLoading(false); }
   }, []);
   useEffect(() => { void load(false); }, [load]);
 

@@ -1394,8 +1394,6 @@ Object.assign(CURATED_EN, {
   "已自动清理会话空间，释放 {size}。": "Session space was cleaned automatically; {size} freed.",
   "很久没编译过的构建配置": "Build profiles not built in a while",
   "截图压缩会改写会话记录：截图缩小到模型实际接收的尺寸，格式不变、文字全部保留；客户端正在写的记录会跳过。": "Compressing screenshots rewrites transcripts: each screenshot is shrunk to the size the model actually receives, the format stays and all text is kept; a transcript the client is writing is skipped.",
-  "截图瘦身天数": "Days before screenshots are taken out",
-  "把会话记录里的截图换成 1 像素小图，文字全部保留，照样能查看和续聊。": "Screenshots in transcripts become 1-pixel images; all text stays, and sessions still open and continue.",
   "旧会话的检查点": "Checkpoints of old sessions",
   "旧会话里的截图": "Screenshots in old sessions",
   "是用户主目录或它的上级": "It is the home folder or above it",
