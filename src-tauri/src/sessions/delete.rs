@@ -388,23 +388,50 @@ fn rollout_spellings(path: &str) -> Vec<PathBuf> {
     if path.is_empty() {
         return Vec::new();
     }
-    let other = match path.strip_suffix(".zst") {
-        Some(plain) => plain.to_string(),
-        None => format!("{path}.zst"),
+    let lower = path.to_ascii_lowercase();
+    let other = if lower.ends_with(".jsonl.zst") {
+        path[..path.len() - 4].to_string()
+    } else if lower.ends_with(".jsonl") {
+        format!("{path}.zst")
+    } else {
+        return vec![PathBuf::from(path)];
     };
     vec![PathBuf::from(path), PathBuf::from(other)]
 }
 
+/// The rollout store a path may be removed from: a regular `.jsonl` or `.jsonl.zst` file
+/// inside `sessions` or `archived_sessions` of the Codex folder; nothing else there is.
+fn rollout_store(root: &Path, path: &Path) -> Option<PathBuf> {
+    let name = path.file_name()?.to_string_lossy().to_ascii_lowercase();
+    let is_file = fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_file());
+    if !is_file || !(name.ends_with(".jsonl") || name.ends_with(".jsonl.zst")) {
+        return None;
+    }
+    ["sessions", "archived_sessions"]
+        .iter()
+        .map(|dir| root.join(dir))
+        .find(|store| inside(store, path))
+}
+
 /// After Codex deleted the threads: removes any rollout file it left behind under either
-/// spelling, then checks that none of them is still there.
+/// spelling, then checks that none of them is still there. A recorded path that is not a
+/// rollout in Codex's session folders is left alone and reported.
 fn finish_codex_delete(root: &Path, session: &Session) -> Result<(), String> {
     let left: Vec<PathBuf> = std::iter::once(session.path.as_str())
         .chain(session.children.iter().map(|c| c.path.as_str()))
         .flat_map(rollout_spellings)
         .filter(|p| p.exists())
         .collect();
-    delete_files(&left, root)?;
-    if left.iter().any(|p| p.exists()) {
+    let mut refused = false;
+    for path in &left {
+        match rollout_store(root, path) {
+            Some(store) => delete_files(std::slice::from_ref(path), &store)?,
+            None => refused = true,
+        }
+    }
+    if refused {
+        Err("E_LINK".into())
+    } else if left.iter().any(|p| p.exists()) {
         Err("E_VERIFY".into())
     } else {
         Ok(())
@@ -579,6 +606,24 @@ mod tests {
         s.path = day.join("rollout-1.jsonl").to_string_lossy().into_owned();
         finish_codex_delete(&root, &s).unwrap();
         assert!(!packed.exists());
+    }
+
+    #[test]
+    fn a_recorded_path_that_is_not_a_rollout_is_left_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join(".codex");
+        fs::create_dir_all(root.join("sessions").join("x.jsonl")).unwrap();
+        let auth = root.join("auth.json");
+        fs::write(&auth, b"{}").unwrap();
+        let mut s = super::super::catalog::tests_support::session("codex:3");
+        s.agent = Agent::Codex;
+        s.path = auth.to_string_lossy().into_owned();
+        assert_eq!(finish_codex_delete(&root, &s), Err("E_LINK".to_string()));
+        assert!(auth.exists());
+        // A folder named like a rollout is not a file to remove either.
+        s.path = root.join("sessions").join("x.jsonl").to_string_lossy().into_owned();
+        assert_eq!(finish_codex_delete(&root, &s), Err("E_LINK".to_string()));
+        assert!(root.join("sessions").join("x.jsonl").is_dir());
     }
 
     #[test]

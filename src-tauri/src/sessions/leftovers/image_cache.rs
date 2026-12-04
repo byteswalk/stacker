@@ -31,6 +31,14 @@ fn file() -> PathBuf {
         .join("space-images.json")
 }
 
+/// The cache as saved on disk; empty when there is none.
+fn load() -> HashMap<String, Entry> {
+    std::fs::read(file())
+        .ok()
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .unwrap_or_default()
+}
+
 fn stamp(path: &Path) -> Option<(u64, u64)> {
     let meta = std::fs::metadata(path).ok()?;
     let modified = meta.modified().ok()?.duration_since(UNIX_EPOCH).ok()?.as_secs();
@@ -46,12 +54,7 @@ pub fn images_in(path: &Path) -> Measure {
     let Ok(mut guard) = CACHE.lock() else {
         return slim::measure(path).unwrap_or_default();
     };
-    let map = guard.get_or_insert_with(|| {
-        std::fs::read(file())
-            .ok()
-            .and_then(|b| serde_json::from_slice(&b).ok())
-            .unwrap_or_default()
-    });
+    let map = guard.get_or_insert_with(load);
     if let Some(e) = map.get(&key).filter(|e| e.len == len && e.modified == modified) {
         return Measure {
             bytes: e.bytes,
@@ -65,7 +68,7 @@ pub fn images_in(path: &Path) -> Measure {
         return Measure::default();
     };
     if let Ok(mut guard) = CACHE.lock() {
-        guard.get_or_insert_with(HashMap::new).insert(
+        guard.get_or_insert_with(load).insert(
             key,
             Entry {
                 path: path.to_string_lossy().into_owned(),
@@ -88,9 +91,9 @@ pub fn mark_spent(path: &Path) {
         return;
     };
     let key = path.to_string_lossy().to_lowercase();
-    let known = CACHE.lock().ok().and_then(|guard| {
+    let known = CACHE.lock().ok().and_then(|mut guard| {
         guard
-            .as_ref()?
+            .get_or_insert_with(load)
             .get(&key)
             .filter(|e| e.len == len && e.modified == modified)
             .cloned()
@@ -111,7 +114,7 @@ pub fn mark_spent(path: &Path) {
         }
     };
     if let Ok(mut guard) = CACHE.lock() {
-        guard.get_or_insert_with(HashMap::new).insert(
+        guard.get_or_insert_with(load).insert(
             key,
             Entry {
                 shrinkable: 0,
