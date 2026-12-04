@@ -60,11 +60,34 @@ struct KnownRule {
     candidates: Vec<PathBuf>,
 }
 
-pub fn known_candidates() -> Vec<KnownCandidate> {
+/// The rules a user can protect as a whole, as (id, name key), on this system.
+pub fn protectable_categories() -> Vec<(String, String)> {
+    platform_rules()
+        .into_iter()
+        .map(|rule| (rule.id.to_string(), rule.name_key.to_string()))
+        .collect()
+}
+
+/// Every place a cache category may live, found or not: protecting a category protects all
+/// of them, so a cache that moves (a new CARGO_HOME) stays protected.
+pub fn category_paths(id: &str) -> Vec<PathBuf> {
+    platform_rules()
+        .into_iter()
+        .filter(|rule| rule.id == id)
+        .flat_map(|rule| rule.candidates)
+        .collect()
+}
+
+fn platform_rules() -> Vec<KnownRule> {
     let mut rules = known_cache_rules();
     if cfg!(target_os = "macos") {
         with_mac_places(&mut rules);
     }
+    rules
+}
+
+pub fn known_candidates() -> Vec<KnownCandidate> {
+    let rules = platform_rules();
     let mut candidates = rules
         .into_iter()
         .filter_map(|rule| {

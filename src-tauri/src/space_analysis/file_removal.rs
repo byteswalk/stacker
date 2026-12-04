@@ -51,7 +51,7 @@ pub(crate) fn system_roots() -> Vec<PathBuf> {
 
 /// Lower-case, backslash-separated, without a `\\?\` prefix and with `.` and `..` folded
 /// away, so the same place always compares the same however it was written.
-fn normalized(path: &Path) -> String {
+pub(crate) fn normalized(path: &Path) -> String {
     let text = path.to_string_lossy().replace('/', "\\");
     let text = match text.strip_prefix(r"\\?\") {
         Some(rest) => match rest.strip_prefix(r"UNC\") {

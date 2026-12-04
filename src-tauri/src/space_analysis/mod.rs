@@ -10,6 +10,7 @@ pub mod known;
 pub mod low_space;
 pub mod model;
 pub mod monitor;
+pub mod protection;
 pub mod snapshots;
 pub mod targets;
 pub mod tasks;
