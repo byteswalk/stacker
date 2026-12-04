@@ -501,3 +501,25 @@ fn only_releases_older_than_the_newest_three_are_offered_and_never_ticked() {
     assert_eq!(sorted, vec!["v0.1.0", "v0.2.0"]);
     assert!(shared(&scan, &project.to_string_lossy()).items.iter().filter(|i| i.kind == LeftoverKind::Releases).all(|i| !i.recommended));
 }
+
+#[test]
+fn a_release_folder_without_a_version_is_never_offered() {
+    let m = machine();
+    let project = m.root.join("projects").join("shipper2");
+    write(&project.join("package.json"), 10, NOW - 20 * DAY);
+    for v in ["v0.1.0", "v0.2.0", "v0.3.0", "v0.4.0", "v0.5.0", "nightly"] {
+        write(&project.join("release").join(v).join("setup.exe"), 2 * MB, NOW - 20 * DAY);
+    }
+    let scan = scan_with(&[work(Agent::Codex, "codex:s", &project, NOW - 20 * DAY)], &Settings::default(), &m.env);
+    let offered: Vec<String> = shared(&scan, &project.to_string_lossy()).items.iter()
+        .filter(|i| i.kind == LeftoverKind::Releases)
+        .map(|i| i.path.rsplit(['\\', '/']).next().unwrap().to_string())
+        .collect();
+    assert!(!offered.contains(&"nightly".to_string()), "{offered:?}");
+}
+
+#[test]
+fn a_volume_root_is_read_from_the_path_prefix() {
+    assert_eq!(super::scan::volume_root(Path::new(r"C:\Users\x\file-history")), r"C:\");
+    assert_eq!(super::scan::volume_root(Path::new(r"\\?\D:\data\x")), r"D:\");
+}

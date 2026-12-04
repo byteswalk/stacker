@@ -48,7 +48,9 @@ impl Env {
         Ok(Env::system_with(roots, crate::space_analysis::protection::current()?))
     }
 
-    /// The machine with the protection list the caller already holds.
+    /// The machine with the protection list the caller already holds. low_space passes a
+    /// placeholder: it reads `protection::current()` itself per disk and before each removal,
+    /// so the list in this Env must not be relied on there.
     pub fn system_with(roots: &Roots, protection: Protection) -> Env {
         let var = |name: &str| std::env::var_os(name).map(PathBuf::from);
         let protected = [
@@ -291,7 +293,7 @@ fn groups<'a>(sessions: &'a [Session], links: &[(String, Vec<PathBuf>)]) -> Vec<
                     name: root
                         .file_name()
                         .map(|n| n.to_string_lossy().into_owned())
-                        .unwrap_or_else(|| key.clone()),
+                        .unwrap_or_else(|| root.to_string_lossy().into_owned()),
                     key,
                     path: root.clone(),
                     sessions: Vec::new(),
@@ -393,22 +395,21 @@ pub fn scan_with(sessions: &[Session], settings: &Settings, env: &Env) -> Scan {
             block: in_use.then_some(BLOCK_PROJECT_IN_USE),
         };
         // Only the folders beyond the newest three are offered; the scan already left out the newest.
+        // A folder whose name carries no version is never offered: the rule cannot tell its age.
+        let version = |i: &project_junk::JunkItem| {
+            project_junk::version_of(i.id.rsplit('/').next().unwrap_or(&i.id))
+        };
         let mut releases: Vec<&project_junk::JunkItem> = junk_items
             .iter()
-            .filter(|i| matches!(i.kind, JunkKind::Releases))
+            .filter(|i| matches!(i.kind, JunkKind::Releases) && version(i).is_some())
             .collect();
-        releases.sort_by_key(|i| {
-            std::cmp::Reverse(
-                project_junk::version_of(i.id.rsplit('/').next().unwrap_or(&i.id))
-                    .unwrap_or_default(),
-            )
-        });
+        releases.sort_by_key(|i| std::cmp::Reverse(version(i)));
         let kept_extra: std::collections::HashSet<&str> =
             releases.iter().take(2).map(|i| i.id.as_str()).collect();
         for item in &junk_items {
             let path = PathBuf::from(&item.path);
             if matches!(item.kind, JunkKind::Releases) {
-                if !kept_extra.contains(item.id.as_str()) {
+                if version(item).is_some() && !kept_extra.contains(item.id.as_str()) {
                     let name = item.id.rsplit('/').next().unwrap_or(&item.id);
                     builder.push(
                         LeftoverKind::Releases,
@@ -601,7 +602,7 @@ pub fn scan_with(sessions: &[Session], settings: &Settings, env: &Env) -> Scan {
     let counted = |i: &&LeftoverItem| !matches!(i.kind, LeftoverKind::Stale | LeftoverKind::Incremental);
     let shared_total = shared.iter().flat_map(|p| p.items.iter()).filter(counted).map(|i| i.bytes).sum();
     let recommended = shared.iter().flat_map(|p| p.items.iter()).filter(|i| i.recommended).map(|i| i.bytes).sum();
-    let claude_drive: String = env.file_history.to_string_lossy().chars().take(3).collect();
+    let claude_drive = volume_root(&env.file_history);
     Scan {
         report: SpaceReport {
             shared,
@@ -615,6 +616,22 @@ pub fn scan_with(sessions: &[Session], settings: &Settings, env: &Env) -> Scan {
             settings: settings.clone(),
         },
         operations,
+    }
+}
+
+/// The drive a path is on (`C:\`), also for `\\?\` paths.
+pub(super) fn volume_root(path: &Path) -> String {
+    use std::path::Component;
+    let mut root = String::new();
+    for part in path.components() {
+        match part {
+            Component::Prefix(_) | Component::RootDir => root.push_str(&part.as_os_str().to_string_lossy()),
+            _ => break,
+        }
+    }
+    match root.strip_prefix(r"\\?\") {
+        Some(rest) => rest.to_string(),
+        None => root,
     }
 }
 

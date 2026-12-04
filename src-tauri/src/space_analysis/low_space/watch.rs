@@ -154,8 +154,7 @@ pub(super) fn system_env() -> Env {
         temp_dirs.extend(run::system_temp());
     }
     Env {
-        guard: // Each disk reads the protection list itself and cleans nothing when it is unreadable.
-        Guard::system_with(&roots, Default::default()),
+        guard: Guard::system_with(&roots, Default::default()),
         inactive_days: crate::sessions::leftovers::settings::load().inactive_days,
         sessions: projects.into_values().collect(),
         temp_dirs,
