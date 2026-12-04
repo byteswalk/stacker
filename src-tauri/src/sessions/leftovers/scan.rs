@@ -130,6 +130,11 @@ fn is_session_id(name: &str) -> bool {
         })
 }
 
+/// One path component that cannot leave the folder it is joined to.
+fn plain_component(name: &str) -> bool {
+    !name.is_empty() && name != "." && name != ".." && !name.contains(['/', '\\', ':'])
+}
+
 /// Session id → its scratch folders under `%TEMP%\claude\<project>\`.
 fn temp_folders(temp_claude: &Path) -> HashMap<String, Vec<PathBuf>> {
     let mut found: HashMap<String, Vec<PathBuf>> = HashMap::new();
@@ -524,7 +529,9 @@ pub fn scan_with(sessions: &[Session], settings: &Settings, env: &Env) -> Scan {
         let mut found = slim::Measure::default();
         let mut brain_bytes = 0;
         if s.agent == Agent::Antigravity {
-            brain_bytes = project_junk::size_of(&env.brain.join(&s.native_id)).0;
+            if plain_component(&s.native_id) {
+                brain_bytes = project_junk::size_of(&env.brain.join(&s.native_id)).0;
+            }
         } else {
             let transcripts: Vec<PathBuf> = std::iter::once(&s.path)
                 .chain(&s.copies)
@@ -578,7 +585,7 @@ pub fn scan_with(sessions: &[Session], settings: &Settings, env: &Env) -> Scan {
                 },
             );
             let history = env.file_history.join(&s.native_id);
-            if history.is_dir() {
+            if is_session_id(&s.native_id.to_lowercase()) && history.is_dir() {
                 let (bytes, files, _) = project_junk::size_of(&history);
                 builder.push(
                     LeftoverKind::Checkpoints,
@@ -626,11 +633,8 @@ pub fn scan_with(sessions: &[Session], settings: &Settings, env: &Env) -> Scan {
     }
     cards.sort_by_key(|c| std::cmp::Reverse(c.record_bytes + c.brain_bytes));
 
-    // Scratch folders of sessions Claude no longer lists, left alone long enough. The folders
-    // of listed sessions are theirs (on their cards, or not shown at all), not orphans.
-    for session in sessions.iter().filter(|s| s.agent == Agent::Claude) {
-        temp.remove(&session.native_id.to_lowercase());
-    }
+    // Scratch folders of sessions Claude no longer lists. Those of sessions with a card were
+    // taken above; sessions without one (automation) keep theirs in this pass.
     let orphans: Vec<(PathBuf, u64, u64)> = temp
         .into_values()
         .flatten()

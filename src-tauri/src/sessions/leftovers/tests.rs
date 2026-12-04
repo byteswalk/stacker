@@ -601,3 +601,28 @@ fn a_session_at_work_blocks_its_own_items() {
     assert!(!card.items.is_empty());
     assert!(card.items.iter().all(|i| i.blocked.is_some() && !i.recommended));
 }
+
+#[test]
+fn an_id_that_climbs_out_of_the_data_folder_gets_no_checkpoints() {
+    let m = machine();
+    let project = rust_project(&m.root, NOW - 40 * DAY);
+    write(&m.env.file_history.join("keep.bin"), 2 * MB, NOW - 40 * DAY);
+    let mut s = work(Agent::Claude, "claude:evil", &project, NOW - 40 * DAY);
+    s.native_id = "..".into();
+    let scan = scan_with(&[s], &Settings::default(), &m.env);
+    assert!(session_card(&scan, "claude:evil").items.is_empty());
+}
+
+#[test]
+fn an_automation_sessions_scratch_folder_is_still_an_orphan() {
+    let m = machine();
+    let project = rust_project(&m.root, NOW - 40 * DAY);
+    let id = "77777777-2222-3333-4444-555555555555";
+    write(&m.env.temp_claude.join("p").join(id).join("a.txt"), 2 * MB, NOW - 40 * DAY);
+    let mut s = work(Agent::Claude, "claude:auto", &project, NOW - 40 * DAY);
+    s.native_id = id.into();
+    s.client = crate::sessions::model::ClientTag::Automation;
+    let scan = scan_with(&[s], &Settings::default(), &m.env);
+    let orphan = scan.report.shared.iter().find(|p| p.key == ORPHAN_KEY).unwrap();
+    assert_eq!(orphan.items[0].bytes, 2 * MB as u64);
+}

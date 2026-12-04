@@ -8,8 +8,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::UNIX_EPOCH;
 
-#[derive(Clone, Copy, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 struct Entry {
+    path: String,
     len: u64,
     modified: u64,
     bytes: u64,
@@ -60,11 +61,14 @@ pub fn images_in(path: &Path) -> Measure {
         };
     }
     drop(guard);
-    let found = slim::measure(path).unwrap_or_default();
+    let Ok(found) = slim::measure(path) else {
+        return Measure::default();
+    };
     if let Ok(mut guard) = CACHE.lock() {
         guard.get_or_insert_with(HashMap::new).insert(
             key,
             Entry {
+                path: path.to_string_lossy().into_owned(),
                 len,
                 modified,
                 bytes: found.bytes,
@@ -81,7 +85,7 @@ pub fn images_in(path: &Path) -> Measure {
 pub fn save() {
     let Ok(mut guard) = CACHE.lock() else { return };
     let Some(map) = guard.as_mut() else { return };
-    map.retain(|path, _| Path::new(path).exists());
+    map.retain(|_, e| Path::new(&e.path).exists());
     if let Some(parent) = file().parent() {
         let _ = std::fs::create_dir_all(parent);
     }
