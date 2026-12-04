@@ -253,7 +253,6 @@ fn a_nested_project_owns_its_own_build() {
 }
 
 #[test]
-#[ignore = "moves to session cards in task 5"]
 fn old_sessions_give_up_scratch_folders_and_checkpoints() {
     let m = machine();
     let project = m.root.join("projects").join("notes");
@@ -286,24 +285,22 @@ fn old_sessions_give_up_scratch_folders_and_checkpoints() {
     sessions[0].native_id = old.into();
     sessions[1].native_id = fresh.into();
     let scan = scan_with(&sessions, &Settings::default(), &m.env);
-    let row = scan
-        .report
-        .shared
-        .iter()
-        .find(|p| p.key == key(&project))
-        .unwrap();
+    let row = session_card(&scan, old);
     let temp = row
         .items
         .iter()
         .find(|i| i.kind == LeftoverKind::Temp)
         .unwrap();
     assert_eq!(temp.bytes, 2 * MB as u64, "only the old session's folder");
+    assert!(temp.recommended);
     let checkpoints = row
         .items
         .iter()
         .find(|i| i.kind == LeftoverKind::Checkpoints)
         .unwrap();
     assert_eq!(checkpoints.bytes, 3 * MB as u64);
+    let young = session_card(&scan, fresh);
+    assert!(young.items.iter().all(|i| !i.recommended), "a recent session keeps its own");
     let orphan = scan
         .report
         .shared
@@ -318,7 +315,6 @@ fn old_sessions_give_up_scratch_folders_and_checkpoints() {
 }
 
 #[test]
-#[ignore = "moves to session cards in task 5"]
 fn screenshots_are_offered_only_when_slimming_is_on() {
     let m = machine();
     let project = m.root.join("projects").join("ui");
@@ -340,17 +336,18 @@ fn screenshots_are_offered_only_when_slimming_is_on() {
     let mut s = work(Agent::Codex, "a", &project, NOW - 40 * DAY);
     s.path = transcript.to_string_lossy().into_owned();
     let off = scan_with(std::slice::from_ref(&s), &Settings::default(), &m.env);
-    assert!(kinds(&off, &key(&project)).is_empty());
+    assert!(session_card(&off, "a").items.iter().all(|i| !i.recommended));
     let on = Settings {
         slim: true,
         ..Settings::default()
     };
     let scan = scan_with(&[s], &on, &m.env);
+    let card = session_card(&scan, "a");
     assert_eq!(
-        kinds(&scan, &key(&project)),
+        card.items.iter().map(|i| (i.kind, i.recommended)).collect::<Vec<_>>(),
         vec![(LeftoverKind::Images, true)]
     );
-    let item = &scan.report.shared[0].items[0];
+    let item = &card.items[0];
     assert!(scan.operations[&item.id].slim);
 }
 
@@ -522,4 +519,85 @@ fn a_release_folder_without_a_version_is_never_offered() {
 fn a_volume_root_is_read_from_the_path_prefix() {
     assert_eq!(super::scan::volume_root(Path::new(r"C:\Users\x\file-history")), r"C:\");
     assert_eq!(super::scan::volume_root(Path::new(r"\\?\D:\data\x")), r"D:\");
+}
+
+fn session_card<'a>(scan: &'a super::model::Scan, id: &str) -> &'a super::model::SessionSpace {
+    scan.report.sessions.iter().find(|s| s.id == id).expect("session card")
+}
+
+#[test]
+fn a_claude_session_owns_its_record_temp_and_checkpoints() {
+    let m = machine();
+    let project = rust_project(&m.root, NOW - 40 * DAY);
+    let transcript = m.root.join("claude").join("projects").join("p").join("aaaaaaaa-0000-0000-0000-000000000001.jsonl");
+    write(&transcript, 3 * MB, NOW - 40 * DAY);
+    let mut s = work(Agent::Claude, "claude:aaaaaaaa-0000-0000-0000-000000000001", &project, NOW - 40 * DAY);
+    s.native_id = "aaaaaaaa-0000-0000-0000-000000000001".into();
+    s.path = transcript.to_string_lossy().into_owned();
+    s.bytes = 3 * MB as u64;
+    write(&m.env.temp_claude.join("p").join(&s.native_id).join("x.bin"), 2 * MB, NOW - 40 * DAY);
+    write(&m.env.file_history.join(&s.native_id).join("snap"), 2 * MB, NOW - 40 * DAY);
+    let scan = scan_with(&[s], &Settings::default(), &m.env);
+    let card = session_card(&scan, "claude:aaaaaaaa-0000-0000-0000-000000000001");
+    assert_eq!(card.record_bytes, 3 * MB as u64);
+    let kinds: Vec<LeftoverKind> = card.items.iter().map(|i| i.kind).collect();
+    assert!(kinds.contains(&LeftoverKind::Temp) && kinds.contains(&LeftoverKind::Checkpoints));
+    assert_eq!(card.shared, vec![norm(&project)]);
+    assert!(card.archivable);
+}
+
+#[test]
+fn an_antigravity_session_is_shown_but_offers_nothing_to_clean() {
+    let m = machine();
+    let db = m.root.join("antigravity").join("conversations").join("g1.db");
+    write(&db, 2 * MB, NOW - 40 * DAY);
+    write(&m.env.brain.join("g1").join("scratch").join("a.txt"), 2 * MB, NOW - 40 * DAY);
+    let mut s = work(Agent::Antigravity, "antigravity:g1", &m.root.join("nowhere"), NOW - 40 * DAY);
+    s.native_id = "g1".into();
+    s.path = db.to_string_lossy().into_owned();
+    s.bytes = 2 * MB as u64;
+    let scan = scan_with(&[s], &Settings::default(), &m.env);
+    let card = session_card(&scan, "antigravity:g1");
+    assert!(card.items.is_empty() && !card.archivable);
+    assert_eq!(card.brain_bytes, 2 * MB as u64);
+}
+
+#[test]
+fn own_total_counts_records_and_brains_once() {
+    let m = machine();
+    let project = rust_project(&m.root, NOW - 40 * DAY);
+    let mut a = work(Agent::Codex, "codex:a", &project, NOW - 40 * DAY);
+    a.bytes = 5;
+    let mut b = work(Agent::Codex, "codex:b", &project, NOW - 40 * DAY);
+    b.bytes = 7;
+    let scan = scan_with(&[a, b], &Settings::default(), &m.env);
+    assert_eq!(scan.report.own_total, 12);
+    let codex = scan.report.agents.iter().find(|t| t.agent == Agent::Codex).unwrap();
+    assert_eq!((codex.sessions, codex.bytes), (2, 12));
+}
+
+#[test]
+fn a_session_at_work_cannot_be_cleaned() {
+    let m = machine();
+    let project = rust_project(&m.root, NOW);
+    let transcript = m.root.join("codex").join("r.jsonl");
+    write(&transcript, 10, NOW);
+    let mut s = work(Agent::Codex, "codex:now", &project, NOW - 30);
+    s.path = transcript.to_string_lossy().into_owned();
+    let scan = scan_with(&[s], &Settings::default(), &m.env);
+    let card = session_card(&scan, "codex:now");
+    assert!(card.in_use && !card.archivable);
+}
+
+#[test]
+fn a_session_at_work_blocks_its_own_items() {
+    let m = machine();
+    let project = rust_project(&m.root, NOW);
+    let mut s = work(Agent::Claude, "claude:aaaaaaaa-0000-0000-0000-000000000002", &project, NOW - 30);
+    s.native_id = "aaaaaaaa-0000-0000-0000-000000000002".into();
+    write(&m.env.file_history.join(&s.native_id).join("snap"), 2 * MB, NOW - 30);
+    let scan = scan_with(&[s], &Settings::default(), &m.env);
+    let card = session_card(&scan, "claude:aaaaaaaa-0000-0000-0000-000000000002");
+    assert!(!card.items.is_empty());
+    assert!(card.items.iter().all(|i| i.blocked.is_some() && !i.recommended));
 }

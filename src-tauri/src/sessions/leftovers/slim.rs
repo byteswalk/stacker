@@ -220,9 +220,12 @@ impl Measure {
             return;
         };
         if let Some((nw, nh)) = target(fit, w, h) {
-            self.shrinkable += 1;
             let kept = (nw as f64 * nh as f64) / (w as f64 * h as f64);
-            self.estimate += (run.len() as f64 * (1.0 - kept)) as u64;
+            // `shrink` throws away results saving under a fifth, so those are not offered.
+            if 1.0 - kept >= 0.2 {
+                self.shrinkable += 1;
+                self.estimate += (run.len() as f64 * (1.0 - kept)) as u64;
+            }
         }
     }
 }
@@ -416,6 +419,17 @@ mod tests {
         assert!(found.estimate > 0);
         assert!(found.bytes > 2048);
         assert_eq!(std::fs::read(&path).unwrap(), before);
+    }
+
+    #[test]
+    fn an_image_just_over_the_limit_is_not_offered() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("r.jsonl");
+        // Short edge 800 against 768: the area shrinks by 8 %, which `shrink` would refuse.
+        let line = format!(r#"{{"u":"data:image/png;base64,{}"}}"#, png(1000, 800));
+        std::fs::write(&path, format!("{line}\n")).unwrap();
+        let found = measure(&path).unwrap();
+        assert_eq!((found.images, found.shrinkable, found.estimate), (1, 0, 0));
     }
 
     #[test]

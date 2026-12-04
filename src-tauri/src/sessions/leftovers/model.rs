@@ -20,10 +20,8 @@ pub enum LeftoverKind {
     /// The scratch folders Claude made for the project's sessions.
     Temp,
     /// Claude's file snapshots for rewinding the project's old sessions.
-    #[allow(dead_code)] // built again by the session cards
     Checkpoints,
     /// Screenshots inside the transcripts of the project's old sessions.
-    #[allow(dead_code)] // built again by the session cards
     Images,
 }
 

@@ -4,6 +4,7 @@
 
 pub mod auto;
 pub mod clean;
+pub mod image_cache;
 pub mod links;
 pub mod model;
 pub mod scan;

@@ -1,7 +1,9 @@
 //! Groups sessions by the projects they worked in, and lists what each shared project space
 //! holds: build outputs, environments and old release folders.
 
-use super::model::{LeftoverItem, LeftoverKind, Operation, Scan, SharedSpace, SpaceReport};
+use super::model::{
+    AgentTotal, LeftoverItem, LeftoverKind, Operation, Scan, SessionSpace, SharedSpace, SpaceReport,
+};
 use super::settings::Settings;
 use super::slim;
 use crate::project_junk::{self, JunkKind};
@@ -10,7 +12,7 @@ use crate::sessions::model::{Agent, Roots, Session};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, Instant};
 
 const DAY: u64 = 86_400;
 /// Smaller items are not listed: a 3 KB `__pycache__` is not worth a line.
@@ -20,7 +22,6 @@ const CACHE_FOR: Duration = Duration::from_secs(300);
 pub const ORPHAN_KEY: &str = "orphan-temp";
 /// A session updated this recently is at work.
 pub const IN_USE_SECONDS: u64 = 3600;
-#[allow(dead_code)] // used by the session cards
 pub const BLOCK_SESSION_IN_USE: &str = "会话正在进行";
 pub const BLOCK_PROJECT_IN_USE: &str = "有会话正在使用这个项目";
 
@@ -151,39 +152,6 @@ fn temp_folders(temp_claude: &Path) -> HashMap<String, Vec<PathBuf>> {
         }
     }
     found
-}
-
-/// A transcript's size and write time when it was measured, and what slimming it saves.
-#[allow(dead_code)] // used again by the session cards
-type Measured = HashMap<PathBuf, (u64, SystemTime, slim::Measure)>;
-
-#[allow(dead_code)] // used again by the session cards
-static MEASURED: Mutex<Option<Measured>> = Mutex::new(None);
-
-/// What slimming a transcript saves, remembered while the file does not change: reading
-/// gigabytes of transcripts again on every scan is what makes a scan slow.
-#[allow(dead_code)] // used again by the session cards
-fn images_in(path: &Path) -> slim::Measure {
-    let Some(stamp) = std::fs::metadata(path)
-        .ok()
-        .and_then(|m| Some((m.len(), m.modified().ok()?)))
-    else {
-        return slim::Measure::default();
-    };
-    if let Ok(guard) = MEASURED.lock() {
-        if let Some((len, at, saving)) = guard.as_ref().and_then(|map| map.get(path)) {
-            if (*len, *at) == stamp {
-                return *saving;
-            }
-        }
-    }
-    let saving = slim::measure(path).unwrap_or_default();
-    if let Ok(mut guard) = MEASURED.lock() {
-        guard
-            .get_or_insert_with(HashMap::new)
-            .insert(path.to_path_buf(), (stamp.0, stamp.1, saving));
-    }
-    saving
 }
 
 struct Builder<'a> {
@@ -531,8 +499,135 @@ pub fn scan_with(sessions: &[Session], settings: &Settings, env: &Env) -> Scan {
         });
     }
 
+    let slim_after = env.now.saturating_sub(u64::from(settings.slim_days) * DAY);
+    let checkpoints_after = env
+        .now
+        .saturating_sub(u64::from(settings.checkpoint_days) * DAY);
+    let linked: HashMap<&str, &Vec<PathBuf>> = links
+        .iter()
+        .map(|(id, roots)| (id.as_str(), roots))
+        .collect();
+    let mut cards = Vec::new();
+    for s in sessions.iter().filter(|s| {
+        matches!(s.agent, Agent::Claude | Agent::Codex | Agent::Antigravity)
+            && s.client != crate::sessions::model::ClientTag::Automation
+    }) {
+        let in_use = s.updated_at + IN_USE_SECONDS >= env.now;
+        let mut builder = Builder {
+            key: s.id.clone(),
+            items: Vec::new(),
+            operations: &mut operations,
+            running: &running,
+            protection: &env.protection,
+            block: in_use.then_some(BLOCK_SESSION_IN_USE),
+        };
+        let mut found = slim::Measure::default();
+        let mut brain_bytes = 0;
+        if s.agent == Agent::Antigravity {
+            brain_bytes = project_junk::size_of(&env.brain.join(&s.native_id)).0;
+        } else {
+            let transcripts: Vec<PathBuf> = std::iter::once(&s.path)
+                .chain(&s.copies)
+                .map(PathBuf::from)
+                .collect();
+            for t in &transcripts {
+                let f = super::image_cache::images_in(t);
+                found.bytes += f.bytes;
+                found.images += f.images;
+                found.shrinkable += f.shrinkable;
+                found.estimate += f.estimate;
+            }
+            if found.shrinkable > 0 {
+                builder.push(
+                    LeftoverKind::Images,
+                    "images",
+                    format!("压缩 {} 张截图", found.shrinkable),
+                    "把截图缩小到模型实际接收的尺寸，格式不变、文字全留，照样能查看和续聊。",
+                    format!("{} 张截图", found.shrinkable),
+                    (found.estimate, found.shrinkable),
+                    settings.slim && s.updated_at < slim_after,
+                    Operation {
+                        root: common_root(&transcripts),
+                        paths: transcripts.clone(),
+                        slim: true,
+                    },
+                );
+            }
+        }
+        if s.agent == Agent::Claude {
+            let folders = temp.remove(&s.native_id.to_lowercase()).unwrap_or_default();
+            let (bytes, files) = folders
+                .iter()
+                .map(|f| project_junk::size_of(f))
+                .fold((0, 0), |a, b| (a.0 + b.0, a.1 + b.1));
+            builder.push(
+                LeftoverKind::Temp,
+                "temp",
+                "会话临时目录".into(),
+                "Claude 为会话准备的草稿目录，会话结束后就用不上了。",
+                folders
+                    .first()
+                    .map(|f| f.to_string_lossy().into_owned())
+                    .unwrap_or_default(),
+                (bytes, files),
+                s.updated_at < inactive_after,
+                Operation {
+                    root: env.temp_claude.clone(),
+                    paths: folders,
+                    slim: false,
+                },
+            );
+            let history = env.file_history.join(&s.native_id);
+            if history.is_dir() {
+                let (bytes, files, _) = project_junk::size_of(&history);
+                builder.push(
+                    LeftoverKind::Checkpoints,
+                    "checkpoints",
+                    "检查点".into(),
+                    "用于回退文件改动的快照；删除后这个会话不能再回退，但仍可查看和续聊。",
+                    history.to_string_lossy().into_owned(),
+                    (bytes, files),
+                    s.updated_at < checkpoints_after,
+                    Operation {
+                        root: env.file_history.clone(),
+                        paths: vec![history],
+                        slim: false,
+                    },
+                );
+            }
+        }
+        let shared_keys: Vec<String> = linked
+            .get(s.id.as_str())
+            .map(|r| r.iter().map(|p| norm(p)).collect())
+            .unwrap_or_default();
+        let project = linked
+            .get(s.id.as_str())
+            .and_then(|r| r.first())
+            .and_then(|p| p.file_name())
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let mut items = builder.items;
+        items.sort_by_key(|i| std::cmp::Reverse(i.bytes));
+        cards.push(SessionSpace {
+            id: s.id.clone(),
+            agent: s.agent,
+            title: s.title.clone(),
+            project,
+            shared: shared_keys,
+            updated_at: s.updated_at,
+            in_use,
+            record_bytes: s.bytes,
+            image_bytes: found.bytes,
+            images: found.images,
+            brain_bytes,
+            archivable: !in_use && matches!(s.agent, Agent::Claude | Agent::Codex),
+            items,
+        });
+    }
+    cards.sort_by_key(|c| std::cmp::Reverse(c.record_bytes + c.brain_bytes));
+
     // Scratch folders of sessions Claude no longer lists, left alone long enough. The folders
-    // of listed sessions are theirs, not orphans.
+    // of listed sessions are theirs (on their cards, or not shown at all), not orphans.
     for session in sessions.iter().filter(|s| s.agent == Agent::Claude) {
         temp.remove(&session.native_id.to_lowercase());
     }
@@ -601,15 +696,39 @@ pub fn scan_with(sessions: &[Session], settings: &Settings, env: &Env) -> Scan {
     // Old profiles and the incremental cache are inside a build folder already counted.
     let counted = |i: &&LeftoverItem| !matches!(i.kind, LeftoverKind::Stale | LeftoverKind::Incremental);
     let shared_total = shared.iter().flat_map(|p| p.items.iter()).filter(counted).map(|i| i.bytes).sum();
-    let recommended = shared.iter().flat_map(|p| p.items.iter()).filter(|i| i.recommended).map(|i| i.bytes).sum();
+    let recommended = shared
+        .iter()
+        .flat_map(|p| p.items.iter())
+        .chain(cards.iter().flat_map(|c| c.items.iter()))
+        .filter(|i| i.recommended)
+        .map(|i| i.bytes)
+        .sum();
+    let own_total = cards.iter().map(|c| c.record_bytes + c.brain_bytes).sum();
+    let mut agents: Vec<AgentTotal> = Vec::new();
+    for c in &cards {
+        let bytes = c.record_bytes + c.brain_bytes;
+        match agents.iter_mut().find(|t| t.agent == c.agent) {
+            Some(t) => {
+                t.sessions += 1;
+                t.bytes += bytes;
+                t.image_bytes += c.image_bytes;
+            }
+            None => agents.push(AgentTotal {
+                agent: c.agent,
+                sessions: 1,
+                bytes,
+                image_bytes: c.image_bytes,
+            }),
+        }
+    }
     let claude_drive = volume_root(&env.file_history);
     Scan {
         report: SpaceReport {
             shared,
-            sessions: Vec::new(),
+            sessions: cards,
             shared_total,
-            own_total: 0,
-            agents: Vec::new(),
+            own_total,
+            agents,
             recommended,
             disk_free: crate::space_analysis::low_space::space_of(&claude_drive).map(|(_, free)| free),
             scanned_at: env.now,
@@ -636,7 +755,6 @@ pub(super) fn volume_root(path: &Path) -> String {
 }
 
 /// The deepest folder every transcript is inside: deletion and rewriting stay within it.
-#[allow(dead_code)] // used again by the session cards
 fn common_root(files: &[PathBuf]) -> PathBuf {
     let mut root = match files.first().and_then(|f| f.parent()) {
         Some(parent) => parent.to_path_buf(),
@@ -663,6 +781,7 @@ pub fn run() -> Result<Arc<Scan>, String> {
         &super::settings::load(),
         &Env::system(&roots)?,
     ));
+    super::image_cache::save();
     if let Ok(mut cache) = CACHE.lock() {
         *cache = Some((Instant::now(), scan.clone()));
     }
