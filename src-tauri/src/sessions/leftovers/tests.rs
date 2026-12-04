@@ -626,3 +626,26 @@ fn an_automation_sessions_scratch_folder_is_still_an_orphan() {
     let orphan = scan.report.shared.iter().find(|p| p.key == ORPHAN_KEY).unwrap();
     assert_eq!(orphan.items[0].bytes, 2 * MB as u64);
 }
+
+#[test]
+fn an_item_protected_after_the_preview_is_not_deleted() {
+    use crate::space_analysis::protection::{ProtectionList, Rule, RuleKind, REASON_PROTECTED};
+    let m = machine();
+    let project = rust_project(&m.root, NOW - 20 * DAY);
+    let scan = scan_with(&[work(Agent::Claude, "claude:a", &project, NOW - 20 * DAY)], &Settings::default(), &m.env);
+    let item = shared(&scan, &project.to_string_lossy()).items.iter().find(|i| i.kind == LeftoverKind::Build).unwrap().clone();
+    let op = scan.operations.get(&item.id).unwrap().clone();
+    let target = op.paths[0].clone();
+    let protection = Protection::from_list(&ProtectionList {
+        rules: vec![Rule {
+            kind: RuleKind::Path,
+            value: target.to_string_lossy().into_owned(),
+            note: None,
+            added_at: 0,
+        }],
+    });
+    let job = super::clean::run_items_with(vec![(item, op)], &protection, &|_| {});
+    assert!(target.exists());
+    assert_eq!(job.items[0].status, "failed");
+    assert_eq!(job.items[0].detail, REASON_PROTECTED);
+}

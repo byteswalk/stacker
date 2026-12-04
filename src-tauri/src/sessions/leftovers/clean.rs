@@ -3,6 +3,7 @@
 use super::model::{LeftoverItem, LeftoverKind, Operation, Scan};
 use crate::sessions::footprint::cleanup::{delete_item, CleanupItemResult, CleanupJob};
 use crate::sessions::footprint::ledger::ItemPaths;
+use crate::space_analysis::protection::{Protection, REASON_PROTECTED};
 use serde::Serialize;
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -109,8 +110,13 @@ pub fn verify(
     let mut found = Vec::new();
     for id in ids {
         let item = find(scan, id).ok_or("E_CHANGED")?;
-        if item.blocked.is_some() {
-            return Err("E_APP_RUNNING".into());
+        if let Some(reason) = item.blocked.as_deref() {
+            return Err(if reason.starts_with("有程序正在运行") {
+                "E_APP_RUNNING"
+            } else {
+                "E_CHANGED"
+            }
+            .into());
         }
         let before = bytes.get(id).copied().unwrap_or(0);
         if item.kind != LeftoverKind::Images && before.abs_diff(item.bytes) > before / 100 {
@@ -123,10 +129,18 @@ pub fn verify(
 }
 
 /// Cleans one item. A folder that cannot go (a file in use) does not stop the others.
-fn clean_one(item: &LeftoverItem, operation: &Operation) -> (u64, Vec<String>) {
+fn clean_one(
+    item: &LeftoverItem,
+    operation: &Operation,
+    protection: &Protection,
+) -> (u64, Vec<String>) {
     let mut freed = 0;
     let mut failures = Vec::new();
     for path in &operation.paths {
+        if protection.is_protected(path) {
+            failures.push(REASON_PROTECTED.to_string());
+            continue;
+        }
         if operation.slim {
             match super::slim::slim_file(path) {
                 Ok(saving) => freed += saving.bytes,
@@ -152,9 +166,30 @@ fn clean_one(item: &LeftoverItem, operation: &Operation) -> (u64, Vec<String>) {
     (freed, failures)
 }
 
-/// Runs the cleaning in the calling thread, reporting each step through `publish`.
+/// Runs the cleaning, reading the protection list first; an unreadable list cleans nothing.
 pub fn run_items(
     items: Vec<(LeftoverItem, Operation)>,
+    publish: &dyn Fn(&CleanupJob),
+) -> CleanupJob {
+    match crate::space_analysis::protection::current() {
+        Ok(protection) => run_items_with(items, &protection, publish),
+        Err(_) => {
+            let state = CleanupJob {
+                state: "failed".into(),
+                total: items.len(),
+                error: "E_PROTECTION_DAMAGED".into(),
+                ..Default::default()
+            };
+            publish(&state);
+            state
+        }
+    }
+}
+
+/// Runs the cleaning in the calling thread, reporting each step through `publish`.
+pub fn run_items_with(
+    items: Vec<(LeftoverItem, Operation)>,
+    protection: &Protection,
     publish: &dyn Fn(&CleanupJob),
 ) -> CleanupJob {
     let mut state = CleanupJob {
@@ -164,7 +199,19 @@ pub fn run_items(
     };
     publish(&state);
     for (item, operation) in items {
-        let (freed, failures) = clean_one(&item, &operation);
+        if operation.paths.iter().any(|p| protection.is_protected(p)) {
+            state.items.push(CleanupItemResult {
+                id: item.id.clone(),
+                label: item.label.clone(),
+                status: "failed".into(),
+                detail: REASON_PROTECTED.into(),
+                freed: 0,
+            });
+            state.done += 1;
+            publish(&state);
+            continue;
+        }
+        let (freed, failures) = clean_one(&item, &operation, protection);
         state.freed += freed;
         let all_failed = !failures.is_empty() && freed == 0;
         state.items.push(CleanupItemResult {
