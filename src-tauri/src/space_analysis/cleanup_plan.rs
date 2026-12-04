@@ -84,7 +84,7 @@ pub(crate) struct StoredCleanupPlan {
     /// The protection list as it was when the cleanup started; the elevated helper checks
     /// against this copy, since it may not see the user's own data folder.
     #[serde(default)]
-    pub(crate) protection: super::protection::Protection,
+    pub(crate) protection: Box<super::protection::Protection>,
 }
 
 #[cfg(test)]
@@ -170,7 +170,7 @@ pub(crate) fn build_deep_plan_record(
     Ok(StoredCleanupPlan {
         plan: finalize_plan(scan_task_id, plan_id, items),
         validation,
-        protection: protection.clone(),
+        protection: Box::new(protection.clone()),
     })
 }
 
@@ -237,7 +237,7 @@ pub(crate) fn build_quick_plan_record(
     Ok(StoredCleanupPlan {
         plan: finalize_plan(scan_task_id, plan_id, items),
         validation,
-        protection: protection.clone(),
+        protection: Box::new(protection.clone()),
     })
 }
 

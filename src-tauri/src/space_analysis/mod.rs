@@ -236,7 +236,7 @@ pub async fn space_cleanup_start(
         .state::<SpaceTaskManager>()
         .cleanup_plan_record(&plan_id)?;
     // Read now, not when the plan was made: protection added since must still hold.
-    plan.protection = protection::current()?;
+    plan.protection = Box::new(protection::current()?);
     let needs_elevation = plan.plan.items.iter().any(|item| {
         item.requires_elevation && node_ids.iter().any(|node_id| node_id == &item.node_id)
     });

@@ -1313,14 +1313,14 @@ mod tests {
         };
         let temp = tempfile::tempdir().unwrap();
         let mut plan = rust_plan(temp.path(), &["target"]);
-        plan.protection = Protection::from_list(&ProtectionList {
+        plan.protection = Box::new(Protection::from_list(&ProtectionList {
             rules: vec![Rule {
                 kind: RuleKind::Path,
                 value: temp.path().join("target").to_string_lossy().into_owned(),
                 note: None,
                 added_at: 0,
             }],
-        });
+        }));
 
         let result = execute_plan(
             "cleanup-1",
