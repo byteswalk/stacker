@@ -5,6 +5,7 @@ import { cardCheck, cardTargets, PROTECTED } from "../spaceView";
 import { CardCheck } from "./CardCheck";
 
 const AV: Record<string, string> = { claude: "cc", codex: "cx", antigravity: "ag" };
+const daysAgo = (t: number) => Math.max(0, Math.floor((Date.now() / 1000 - t) / 86400));
 
 type Props = { card: SessionSpace; sharedBytes: number; state: "" | "on" | "dim" | "rel"; picked: Set<string>; verdicts: AiVerdict[]; onFocus: () => void; onTick: () => void; onOpen: () => void; onArchive: () => void };
 
@@ -18,7 +19,7 @@ export function SessionCard({ card, sharedBytes, state, picked, verdicts, onFocu
   const targets = cardTargets(card.items, verdicts);
   const check = cardCheck(targets, picked);
   const av = AV[card.agent] ?? "";
-  const days = Math.floor((Date.now() / 1000 - card.updatedAt) / 86400);
+  const days = daysAgo(card.updatedAt);
   return <article className={`sp-card ${state} ${check !== "none" ? "sel" : ""} ${card.inUse ? "inuse" : ""}`} onClick={onFocus}>
     {!viewOnly && <CardCheck label={card.title} state={check} disabled={card.inUse || protectedAll || targets.length === 0} onChange={onTick} />}
     <header>

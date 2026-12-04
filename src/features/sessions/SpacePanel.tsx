@@ -58,7 +58,7 @@ export function SpacePanel() {
   const shared = useMemo(() => {
     const list = (report?.shared ?? []).filter((p) => !agent || p.agents.includes(agent));
     const size = (key: string) => sharedBytes.get(key) ?? 0;
-    const idle = (t: number) => Date.now() / 1000 - t;
+    const idle = (t: number) => (report?.scannedAt ?? t) - t;
     return [...list].sort((a, b) => sort === "size" ? size(b.key) - size(a.key)
       : sort === "idle" ? idle(b.lastActivity) - idle(a.lastActivity)
       : size(b.key) * Math.min(idle(b.lastActivity), 90 * 86400) - size(a.key) * Math.min(idle(a.lastActivity), 90 * 86400));

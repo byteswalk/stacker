@@ -9,11 +9,11 @@ import type { SpaceReport } from "./types";
 vi.mock("../../invoke", () => ({ invoke: vi.fn(), reportFrontendWarning: vi.fn() }));
 
 const report: SpaceReport = {
-  shared: [{ key: "e:\w\datluma", name: "datluma", path: "E:\w\datluma", agents: ["claude", "antigravity"], sessions: ["claude:a", "antigravity:g"], lastActivity: 1_700_000_000, active: false, inUse: false, skipped: null,
-    items: [{ id: "k|Build|target", kind: "build", label: "Rust 构建产物（target）", explain: "", path: "E:\w\datluma\target", bytes: 40 * 2 ** 30, files: 1, recommended: true, blocked: null }] }],
+  shared: [{ key: "e:/w/datluma", name: "datluma", path: "E:/w/datluma", agents: ["claude", "antigravity"], sessions: ["claude:a", "antigravity:g"], lastActivity: 1_700_000_000, active: false, inUse: false, skipped: null,
+    items: [{ id: "k|Build|target", kind: "build", label: "Rust 构建产物（target）", explain: "", path: "E:/w/datluma\target", bytes: 40 * 2 ** 30, files: 1, recommended: true, blocked: null }] }],
   sessions: [
-    { id: "claude:a", agent: "claude", title: "交接文档", project: "datluma", shared: ["e:\w\datluma"], updatedAt: 1_700_000_000, inUse: false, recordBytes: 790 * 2 ** 20, imageBytes: 10 * 2 ** 20, images: 205, brainBytes: 0, archivable: true, items: [] },
-    { id: "antigravity:g", agent: "antigravity", title: "重构方案", project: "datluma", shared: ["e:\w\datluma"], updatedAt: 1_700_000_000, inUse: false, recordBytes: 3 * 2 ** 20, imageBytes: 0, images: 0, brainBytes: 2 ** 20, archivable: false, items: [] },
+    { id: "claude:a", agent: "claude", title: "交接文档", project: "datluma", shared: ["e:/w/datluma"], updatedAt: 1_700_000_000, inUse: false, recordBytes: 790 * 2 ** 20, imageBytes: 10 * 2 ** 20, images: 205, brainBytes: 0, archivable: true, items: [] },
+    { id: "antigravity:g", agent: "antigravity", title: "重构方案", project: "datluma", shared: ["e:/w/datluma"], updatedAt: 1_700_000_000, inUse: false, recordBytes: 3 * 2 ** 20, imageBytes: 0, images: 0, brainBytes: 2 ** 20, archivable: false, items: [] },
   ],
   sharedTotal: 40 * 2 ** 30, ownTotal: 794 * 2 ** 20, agents: [], recommended: 40 * 2 ** 30, diskFree: null, scannedAt: 1_700_000_000,
   settings: { inactiveDays: 7, checkpointDays: 30, slim: false, slimDays: 30, auto: false, autoLastRun: 0, autoLastFreed: 0, autoLastError: "" },
@@ -57,7 +57,7 @@ describe("SpacePanel", () => {
 
   it("ticks a card fully, shows it dashed when partly picked, and never auto-ticks releases", async () => {
     const withReleases: SpaceReport = { ...report, shared: [{ ...report.shared[0], items: [...report.shared[0].items,
-      { id: "k|Releases|old", kind: "releases", label: "旧发布版本 v1", explain: "", path: "E:\w\datluma\rel", bytes: 2 ** 30, files: 1, recommended: false, blocked: null }] }] };
+      { id: "k|Releases|old", kind: "releases", label: "旧发布版本 v1", explain: "", path: "E:/w/datluma\rel", bytes: 2 ** 30, files: 1, recommended: false, blocked: null }] }] };
     vi.mocked(invoke).mockImplementation(async (command: string) => (command === "leftovers_scan" ? withReleases : null));
     await act(async () => { root.render(<SpacePanel key="again" />); });
     const box = () => host.querySelector<HTMLInputElement>("input[type=checkbox][aria-label=datluma]")!;
