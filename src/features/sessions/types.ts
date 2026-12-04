@@ -277,9 +277,12 @@ export function distillSourceUrl(source: DistillSource): string {
 }
 
 /** What Claude Code and Codex sessions left behind, by the folder they worked in. */
-export type LeftoverKind = "build" | "stale" | "incremental" | "environment" | "temp" | "checkpoints" | "images";
+export type LeftoverKind = "build" | "stale" | "incremental" | "environment" | "releases" | "temp" | "checkpoints" | "images";
 export type LeftoverItem = { id: string; kind: LeftoverKind; label: string; explain: string; path: string; bytes: number; files: number; recommended: boolean; blocked: string | null };
-export type ProjectLeftovers = { key: string; name: string; path: string; agents: AgentName[]; sessions: number; lastActivity: number; active: boolean; skipped: string | null; items: LeftoverItem[] };
 export type LeftoverSettings = { inactiveDays: number; checkpointDays: number; slim: boolean; slimDays: number; auto: boolean; autoLastRun: number; autoLastFreed: number; autoLastError: string };
-export type LeftoverReport = { projects: ProjectLeftovers[]; total: number; recommended: number; scannedAt: number; settings: LeftoverSettings };
+export type SharedSpace = { key: string; name: string; path: string; agents: AgentName[]; sessions: string[]; lastActivity: number; active: boolean; inUse: boolean; skipped: string | null; items: LeftoverItem[] };
+export type SessionSpace = { id: string; agent: AgentName; title: string; project: string; shared: string[]; updatedAt: number; inUse: boolean; recordBytes: number; imageBytes: number; images: number; brainBytes: number; archivable: boolean; items: LeftoverItem[] };
+export type AgentTotal = { agent: AgentName; sessions: number; bytes: number; imageBytes: number };
+export type SpaceReport = { shared: SharedSpace[]; sessions: SessionSpace[]; sharedTotal: number; ownTotal: number; agents: AgentTotal[]; recommended: number; diskFree: number | null; scannedAt: number; settings: LeftoverSettings };
+export type AiVerdict = { id: string; keep: boolean; note: string };
 export type LeftoverPreview = { token: string; items: LeftoverItem[]; blocked: LeftoverItem[]; bytes: number };

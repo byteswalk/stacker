@@ -1,6 +1,9 @@
 import { describe, expect, it } from "vitest";
 import { covered, defaultLeftovers, parentOf, sizeOf } from "./LeftoversPanel";
-import type { LeftoverItem, LeftoverReport } from "./types";
+import type { LeftoverItem } from "./types";
+
+// The old report shape; this file goes with the panel in Task 10.
+type LeftoverReport = { projects: { items: LeftoverItem[] }[] };
 
 const item = (id: string, bytes: number, recommended: boolean, blocked: string | null = null): LeftoverItem =>
   ({ id, kind: "build", label: id, explain: "", path: id, bytes, files: 1, recommended, blocked });
