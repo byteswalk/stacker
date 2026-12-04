@@ -98,6 +98,9 @@ pub struct RunRecord {
     /// What was left alone and why, in a sentence each.
     #[serde(default)]
     pub notes: Vec<String>,
+    /// Stopped from the page before it was done.
+    #[serde(default)]
+    pub cancelled: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -105,6 +108,17 @@ pub struct RunRecord {
 pub struct Progress {
     pub drive: String,
     pub step: Option<Step>,
+    /// What is being removed now; none while a step is still looking.
+    pub item: Option<String>,
+    /// The candidate's label, a `spaceAnalysis.known.*` key or Chinese text.
+    pub label: Option<String>,
+    /// Free bytes when the cleanup started, now, and what it is cleaning towards: the page
+    /// draws how far along it is from these.
+    pub free_start: u64,
+    pub free: u64,
+    pub goal: u64,
+    /// The page asked it to stop; it does once the item in hand is done.
+    pub cancelling: bool,
 }
 
 #[derive(Clone, Debug, Serialize)]

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { clampThreshold, driveName, freePercent, itemLabel, lastRunOf, reasonLabel, stillLow, type LowSpaceRun } from "./lowSpace";
+import { STEP_COUNT, progressPercent, stepNumber } from "./lowSpace";
 
 const run = (drive: string, finishedAt: number, freed: number) =>
   ({ drive, finishedAt, freed, at: finishedAt, total: 100, freeBefore: 1, freeAfter: 1, manual: false, steps: [], notes: [] }) as LowSpaceRun;
@@ -40,5 +41,23 @@ describe("low-space cleanup on the page", () => {
     expect(itemLabel("spaceAnalysis.known.npm")).toBe("npm 缓存");
     expect(itemLabel("构建产物 target")).toBe("构建产物 target");
     expect(reasonLabel("spaceAnalysis.cleanup.reason.accessDenied")).toBe("拒绝访问");
+  });
+});
+
+describe("progressPercent", () => {
+  it("measures how far the free space has come towards the goal", () => {
+    expect(progressPercent({ freeStart: 10, free: 10, goal: 110 })).toBe(0);
+    expect(progressPercent({ freeStart: 10, free: 47, goal: 110 })).toBe(37);
+    expect(progressPercent({ freeStart: 10, free: 500, goal: 110 })).toBe(100);
+    expect(progressPercent({ freeStart: 10, free: 5, goal: 110 })).toBe(0);
+  });
+
+  it("has no share when the disk started at or past its goal", () => {
+    expect(progressPercent({ freeStart: 200, free: 210, goal: 110 })).toBeNull();
+  });
+
+  it("numbers the steps from one", () => {
+    expect(stepNumber("idleBuild")).toBe(1);
+    expect(stepNumber("recentTemp")).toBe(STEP_COUNT);
   });
 });

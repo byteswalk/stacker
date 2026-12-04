@@ -101,3 +101,9 @@ pub async fn low_space_settings_set(update: settings::SettingsUpdate) -> Result<
 pub fn low_space_check_now(app: tauri::AppHandle) -> Result<CheckOutcome, String> {
     watch::check_now(app)
 }
+
+/// Stops the cleanup in progress once the item in hand is done; false when none runs.
+#[tauri::command]
+pub fn low_space_cancel(app: tauri::AppHandle) -> bool {
+    watch::cancel(&app)
+}

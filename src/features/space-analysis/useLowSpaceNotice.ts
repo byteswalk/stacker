@@ -27,7 +27,9 @@ export function useLowSpaceNotice() {
     let stop: (() => void) | undefined;
     const tell = (run: LowSpaceRun) => {
       const drive = driveName(run.drive);
-      const text = run.freed > 0
+      const text = run.cancelled
+        ? tr("{drive} 的自动清理已取消，释放 {size}。").replace("{drive}", drive).replace("{size}", bytes(run.freed))
+        : run.freed > 0
         ? tr("{drive} 空间不足，已自动清理，释放 {size}。").replace("{drive}", drive).replace("{size}", bytes(run.freed))
         : tr("{drive} 空间不足，没有找到可以自动清理的内容。").replace("{drive}", drive);
       toast(text, run.freed > 0 ? "ok" : "info");

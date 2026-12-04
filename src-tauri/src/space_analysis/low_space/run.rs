@@ -2,10 +2,14 @@
 //! has twice the threshold free, so it does not run low again with the next build.
 
 use super::find::{self, Env};
-use super::model::{Candidate, DiskSpace, ItemRecord, Removal, RunRecord, Step, StepRecord};
+use super::model::{
+    Candidate, DiskSpace, ItemRecord, Progress, Removal, RunRecord, Step, StepRecord,
+};
 use super::remove::{self, Removed};
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 /// How many items a step lists; the rest are counted.
 const LISTED: usize = 100;
@@ -17,8 +21,14 @@ pub trait Source {
     /// What this step offers on the disk, in the order it goes.
     fn candidates(&mut self, step: Step) -> Vec<Candidate>;
     fn remove(&self, candidate: &Candidate) -> Removed;
-    /// Told when a step starts.
-    fn progress(&self, _step: Step) {}
+    /// Told where the run starts from and what it cleans towards.
+    fn begin(&self, _free: u64, _goal: u64) {}
+    /// Told when a step starts looking (no candidate) and before each candidate goes.
+    fn progress(&self, _step: Step, _candidate: Option<&Candidate>) {}
+    /// Whether the page asked the cleanup to stop.
+    fn cancelled(&self) -> bool {
+        false
+    }
 }
 
 pub fn is_low(free: u64, total: u64, threshold_percent: u8) -> bool {
@@ -39,17 +49,23 @@ pub fn run_disk(
 ) -> RunRecord {
     let free_before = source.free();
     let goal = goal(disk.total, threshold_percent);
+    source.begin(free_before, goal);
     let mut steps = Vec::new();
+    let mut cancelled = false;
     for step in Step::ALL {
+        if source.cancelled() {
+            cancelled = true;
+            break;
+        }
         // The next step only while the disk is still low.
         if step != Step::IdleBuild && !is_low(source.free(), disk.total, threshold_percent) {
             break;
         }
+        source.progress(step, None);
         let candidates = source.candidates(step);
         if candidates.is_empty() {
             continue;
         }
-        source.progress(step);
         let mut record = StepRecord {
             step,
             freed: 0,
@@ -57,9 +73,14 @@ pub fn run_disk(
             more: 0,
         };
         for candidate in candidates {
+            if source.cancelled() {
+                cancelled = true;
+                break;
+            }
             if step.stops_at_goal() && source.free() >= goal {
                 break;
             }
+            source.progress(step, Some(&candidate));
             let removed = source.remove(&candidate);
             record.freed += removed.bytes;
             if removed.bytes == 0 && removed.reason.is_none() {
@@ -79,7 +100,12 @@ pub fn run_disk(
         if !record.items.is_empty() || record.more > 0 {
             steps.push(record);
         }
+        if cancelled {
+            break;
+        }
     }
+    // A stop asked for while the last item went still counts: that item stopped short.
+    cancelled |= source.cancelled();
     let free_after = source.free();
     RunRecord {
         drive: disk.root.clone(),
@@ -92,8 +118,12 @@ pub fn run_disk(
         manual,
         steps,
         notes: Vec::new(),
+        cancelled,
     }
 }
+
+/// How often the entries of one temporary folder are reported while they go.
+const ENTRY_REPORT_EVERY: Duration = Duration::from_millis(250);
 
 /// The real machine: the projects on the disk are found and scanned once, the first time a
 /// step asks for them; caches and temporary files are measured when their step comes.
@@ -101,8 +131,12 @@ pub struct System<'a> {
     pub disk: String,
     pub roots: Vec<String>,
     pub env: &'a Env,
-    pub on_step: Box<dyn Fn(Step) + 'a>,
+    pub on_progress: Box<dyn Fn(Progress) + 'a>,
+    pub cancel: &'a dyn Fn() -> bool,
     projects: Option<HashMap<Step, Vec<Candidate>>>,
+    /// Free bytes at the start and the goal, from `begin`.
+    meter: Cell<(u64, u64)>,
+    reported: Cell<Option<Instant>>,
 }
 
 impl<'a> System<'a> {
@@ -110,15 +144,34 @@ impl<'a> System<'a> {
         disk: String,
         roots: Vec<String>,
         env: &'a Env,
-        on_step: Box<dyn Fn(Step) + 'a>,
+        on_progress: Box<dyn Fn(Progress) + 'a>,
+        cancel: &'a dyn Fn() -> bool,
     ) -> Self {
         Self {
             disk,
             roots,
             env,
-            on_step,
+            on_progress,
+            cancel,
             projects: None,
+            meter: Cell::new((0, 0)),
+            reported: Cell::new(None),
         }
+    }
+
+    fn report(&self, step: Step, item: Option<&Path>, label: Option<&str>) {
+        let (free_start, goal) = self.meter.get();
+        self.reported.set(Some(Instant::now()));
+        (self.on_progress)(Progress {
+            drive: self.disk.clone(),
+            step: Some(step),
+            item: item.map(|path| path.to_string_lossy().into_owned()),
+            label: label.map(str::to_string),
+            free_start,
+            free: self.free(),
+            goal,
+            cancelling: (self.cancel)(),
+        });
     }
 
     fn project_candidates(&mut self) -> &mut HashMap<Step, Vec<Candidate>> {
@@ -187,15 +240,41 @@ impl Source for System<'_> {
             Removal::OldEntries(idle) => idle,
             _ => find::TEMP_AGE,
         };
+        // A temporary folder can hold hundreds of entries: each one is checked for a stop,
+        // and the page hears which one is going a few times a second.
         remove::remove(
             &candidate.path,
             candidate.removal,
-            &|path: &Path, newest| find::temp_entry_may_go(path, newest, idle, env),
+            &|path: &Path, newest| {
+                if (self.cancel)() || !find::temp_entry_may_go(path, newest, idle, env) {
+                    return false;
+                }
+                let due = self
+                    .reported
+                    .get()
+                    .map_or(true, |at| at.elapsed() >= ENTRY_REPORT_EVERY);
+                if due {
+                    self.report(candidate.step, Some(path), Some(&candidate.label));
+                }
+                true
+            },
         )
     }
 
-    fn progress(&self, step: Step) {
-        (self.on_step)(step);
+    fn begin(&self, free: u64, goal: u64) {
+        self.meter.set((free, goal));
+    }
+
+    fn progress(&self, step: Step, candidate: Option<&Candidate>) {
+        self.report(
+            step,
+            candidate.map(|c| c.path.as_path()),
+            candidate.map(|c| c.label.as_str()),
+        );
+    }
+
+    fn cancelled(&self) -> bool {
+        (self.cancel)()
     }
 }
 

@@ -3,12 +3,13 @@ import { listen } from "@tauri-apps/api/event";
 import { useI18n } from "../../../i18n";
 import { Modal, useToast } from "../../../ui";
 import {
-  STEP_LABEL, checkLowSpaceNow, clampThreshold, driveName, freePercent, itemLabel, lastRunOf, lowSpaceStatus, reasonLabel, saveLowSpace, stillLow,
+  STEP_COUNT, STEP_LABEL, cancelLowSpace, checkLowSpaceNow, progressPercent, stepNumber, clampThreshold, driveName, freePercent, itemLabel, lastRunOf, lowSpaceStatus, reasonLabel, saveLowSpace, stillLow,
   type LowSpaceProgress, type LowSpaceRun, type LowSpaceStatus,
 } from "../lowSpace";
 import { formatSpaceBytes as bytes } from "./DevelopmentArtifacts";
 
 const RUNNING_TEXT = "正在自动清理 {drive}";
+const STEP_OF = "第 {n}/{total} 步";
 
 /** The switch for cleaning a disk by itself when it runs low, and what the last runs did. */
 export function LowSpaceAuto() {
@@ -93,8 +94,6 @@ export function LowSpaceAuto() {
         %
       </label>
       <span className="low-space-actions">
-        {running && <span className="low-space-running"><i className="ti ti-loader spin" />
-          {tr(RUNNING_TEXT).replace("{drive}", driveName(running.drive))}{running.step ? ` · ${tr(STEP_LABEL[running.step])}` : ""}</span>}
         <button className="gh sm" disabled={checking || !!running} onClick={() => void checkNow()} title={tr("现在就看一遍各个磁盘，空间不足的立即清理")}>
           <i className={`ti ${checking ? "ti-loader spin" : "ti-radar"}`} />{tr("立即检查")}
         </button>
@@ -111,7 +110,7 @@ export function LowSpaceAuto() {
           {!run ? <span>{tr("等待下一次检查")}</span>
             : <span>{new Date(run.finishedAt * 1000).toLocaleString(locale)} · {run.freed > 0
               ? <>{tr("自动清理释放")} <b>{bytes(run.freed)}</b></>
-              : tr("已检查，没有能自动清理的内容")}</span>}
+              : tr("已检查，没有能自动清理的内容")}{run.cancelled ? ` · ${tr("已取消")}` : ""}</span>}
         </p>;
       })}
       {lowDisks.some((disk) => lastRunOf(status.runs, disk.root)) &&
@@ -121,8 +120,48 @@ export function LowSpaceAuto() {
       <span>{tr("释放")} <b>{bytes(last.freed)}</b></span>
       <span>{tr("剩余")} {bytes(last.freeBefore)} → {bytes(last.freeAfter)}</span>
     </p>}
+    {running && <LowSpaceRunning progress={running} />}
     {recordsOpen && <LowSpaceRecords runs={status.runs} onClose={() => setRecordsOpen(false)} />}
   </section>;
+}
+
+/** The cleanup in progress: what it is doing, how far it is, and a way to stop it. */
+function LowSpaceRunning({ progress }: { progress: LowSpaceProgress }) {
+  const { tr } = useI18n();
+  const toast = useToast();
+  const [asked, setAsked] = useState(false);
+  const stopping = asked || progress.cancelling;
+  const percent = progressPercent(progress);
+  const freed = Math.max(0, progress.free - progress.freeStart);
+  const what = !progress.step ? tr("正在准备…")
+    : !progress.item ? tr("正在查找可清理的内容…")
+    : `${progress.label ? `${tr(itemLabel(progress.label))} · ` : ""}${progress.item}`;
+
+  async function stop() {
+    setAsked(true);
+    try {
+      await cancelLowSpace();
+    } catch {
+      setAsked(false);
+      toast(tr("无法取消自动清理，请重试。"), "err");
+    }
+  }
+
+  return <div className="low-space-run">
+    <div className="low-space-progress trace-card" role="progressbar" aria-valuemin={0} aria-valuemax={100}
+      aria-valuenow={percent ?? undefined} aria-label={tr(RUNNING_TEXT).replace("{drive}", driveName(progress.drive))}>
+      <span className="border-runner" aria-hidden="true" />
+      <span className="fill" style={{ width: `${percent ?? 0}%` }} aria-hidden="true" />
+      <i className="ti ti-loader spin" />
+      <b>{tr(RUNNING_TEXT).replace("{drive}", driveName(progress.drive))}</b>
+      {progress.step && <span className="step">{tr(STEP_OF).replace("{n}", String(stepNumber(progress.step))).replace("{total}", String(STEP_COUNT))} · {tr(STEP_LABEL[progress.step])}</span>}
+      <span className="what mono" title={progress.item ?? undefined}>{what}</span>
+      <span className="tail">{freed > 0 && <>{tr("已释放")} {bytes(freed)}</>}{percent !== null && <b>{percent}%</b>}</span>
+    </div>
+    <button className="gh sm" disabled={stopping} onClick={() => void stop()} title={tr("做完手上这一项就停下，已删掉的不会恢复")}>
+      <i className={`ti ${stopping ? "ti-loader spin" : "ti-player-stop"}`} />{tr(stopping ? "正在停止…" : "取消")}
+    </button>
+  </div>;
 }
 
 function LowSpaceRecords({ runs, onClose }: { runs: LowSpaceRun[]; onClose: () => void }) {
@@ -137,7 +176,7 @@ function LowSpaceRecords({ runs, onClose }: { runs: LowSpaceRun[]; onClose: () =
           <i className={"ti " + (open === index ? "ti-chevron-down" : "ti-chevron-right")} />
           <span className="when">{new Date(run.finishedAt * 1000).toLocaleString(locale)}</span>
           <span className="bd n">{driveName(run.drive)}</span>
-          <span className="s dim">{tr(run.manual ? "手动检查" : "自动")} · {tr("剩余")} {bytes(run.freeBefore)} → {bytes(run.freeAfter)}</span>
+          <span className="s dim">{tr(run.manual ? "手动检查" : "自动")}{run.cancelled ? ` · ${tr("已取消")}` : ""} · {tr("剩余")} {bytes(run.freeBefore)} → {bytes(run.freeAfter)}</span>
           <b>{bytes(run.freed)}</b>
         </button>
         {open === index && <div className="clean-history-items">

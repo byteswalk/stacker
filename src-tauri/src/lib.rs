@@ -435,6 +435,7 @@ pub fn run() {
             space_analysis::low_space::low_space_status,
             space_analysis::low_space::low_space_settings_set,
             space_analysis::low_space::low_space_check_now,
+            space_analysis::low_space::low_space_cancel,
             space_analysis::space_snapshot_save,
             space_analysis::space_snapshot_list,
             space_analysis::space_snapshot_compare,

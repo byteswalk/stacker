@@ -13,6 +13,7 @@ use std::path::{Path, PathBuf};
 const DAY: u64 = 86_400;
 const NOW: u64 = 1_800_000_000;
 const GIB: u64 = 1 << 30;
+const MIB: u64 = 1 << 20;
 
 fn env(running: Vec<PathBuf>) -> Env {
     Env {
@@ -100,30 +101,35 @@ fn ran(drive: &str, finished_at: u64, free_after: u64) -> RunRecord {
         manual: false,
         steps: Vec::new(),
         notes: Vec::new(),
+        cancelled: false,
     }
 }
 
 #[test]
-fn a_disk_is_not_cleaned_again_until_space_is_used_or_a_day_passes() {
+fn a_disk_is_not_cleaned_again_until_space_is_used_or_two_hours_pass() {
     let disk = |free| DiskSpace {
         root: r"D:\".into(),
         total: 100 * GIB,
         free,
     };
-    let runs = vec![ran(r"d:\", NOW - 2 * 3600, 4 * GIB)];
+    let runs = vec![ran(r"d:\", NOW - 30 * 60, 4 * GIB)];
     assert!(watch::due(&[], &disk(4 * GIB), NOW), "never cleaned");
     assert!(
         !watch::due(&runs, &disk(4 * GIB), NOW),
         "nothing used since"
     );
     assert!(
-        watch::due(&runs, &disk(2 * GIB), NOW),
-        "two gigabytes used since"
+        !watch::due(&runs, &disk(4 * GIB - 256 * MIB), NOW),
+        "a quarter gigabyte used since is not enough"
     );
-    let recent = vec![ran(r"D:\", NOW - 600, 4 * GIB)];
-    assert!(!watch::due(&recent, &disk(GIB), NOW), "within the hour");
-    let old = vec![ran(r"D:\", NOW - DAY, 4 * GIB)];
-    assert!(watch::due(&old, &disk(4 * GIB), NOW), "a day later");
+    assert!(
+        watch::due(&runs, &disk(3 * GIB), NOW),
+        "a gigabyte used since"
+    );
+    let recent = vec![ran(r"D:\", NOW - 5 * 60, 4 * GIB)];
+    assert!(!watch::due(&recent, &disk(GIB), NOW), "within ten minutes");
+    let older = vec![ran(r"D:\", NOW - 2 * 3600, 4 * GIB)];
+    assert!(watch::due(&older, &disk(4 * GIB), NOW), "two hours later");
     let other = vec![ran(r"C:\", NOW - 600, 4 * GIB)];
     assert!(
         watch::due(&other, &disk(4 * GIB), NOW),
@@ -413,6 +419,59 @@ fn offer(name: &str, step: Step, bytes: u64) -> Candidate {
         label: String::new(),
         newest: 0,
     }
+}
+
+/// The page asks the cleanup to stop once the first item is gone.
+struct StopAfterOne(Fake);
+
+impl Source for StopAfterOne {
+    fn free(&self) -> u64 {
+        self.0.free()
+    }
+    fn candidates(&mut self, step: Step) -> Vec<Candidate> {
+        self.0.candidates(step)
+    }
+    fn remove(&self, candidate: &Candidate) -> Removed {
+        self.0.remove(candidate)
+    }
+    fn cancelled(&self) -> bool {
+        !self.0.removed.borrow().is_empty()
+    }
+}
+
+#[test]
+fn a_cancelled_cleanup_stops_after_the_item_in_hand_and_says_so() {
+    let disk = DiskSpace {
+        root: r"D:\".into(),
+        total: 100 * GIB,
+        free: GIB,
+    };
+    let mut source = StopAfterOne(Fake {
+        free: Cell::new(GIB),
+        offered: vec![
+            offer("idle1", Step::IdleBuild, GIB),
+            offer("idle2", Step::IdleBuild, GIB),
+            offer("cache", Step::Caches, GIB),
+        ],
+        removed: RefCell::new(Vec::new()),
+    });
+    let record = run::run_disk(&disk, 5, true, NOW, &mut source);
+    assert_eq!(*source.0.removed.borrow(), vec!["idle1"]);
+    assert!(record.cancelled);
+    assert_eq!(record.freed, GIB);
+    assert_eq!(
+        record.steps.len(),
+        1,
+        "what went before the stop is recorded"
+    );
+
+    // Asked to stop while the very last item went: it still counts as cancelled.
+    let mut last = StopAfterOne(Fake {
+        free: Cell::new(GIB),
+        offered: vec![offer("temp", Step::RecentTemp, GIB)],
+        removed: RefCell::new(Vec::new()),
+    });
+    assert!(run::run_disk(&disk, 5, true, NOW, &mut last).cancelled);
 }
 
 #[test]
@@ -762,7 +821,13 @@ fn a_low_disk_loses_build_output_caches_and_old_temporary_files_and_nothing_else
         total: free.saturating_mul(50),
         free,
     };
-    let mut source = run::System::new(disk_root.clone(), vec![disk_root], &env, Box::new(|_| {}));
+    let mut source = run::System::new(
+        disk_root.clone(),
+        vec![disk_root],
+        &env,
+        Box::new(|_| {}),
+        &|| false,
+    );
     let record = run::run_disk(&low, 5, true, env.guard.now, &mut source);
 
     let steps: Vec<Step> = record.steps.iter().map(|s| s.step).collect();
@@ -825,7 +890,13 @@ fn live_low_space_plan() {
             disk.free as f64 / GIB as f64,
             disk.total as f64 / GIB as f64
         );
-        let mut source = run::System::new(disk.root.clone(), roots.clone(), &env, Box::new(|_| {}));
+        let mut source = run::System::new(
+            disk.root.clone(),
+            roots.clone(),
+            &env,
+            Box::new(|_| {}),
+            &|| false,
+        );
         for step in Step::ALL {
             let found = source.candidates(step);
             let total: u64 = found.iter().map(|c| c.bytes).sum();

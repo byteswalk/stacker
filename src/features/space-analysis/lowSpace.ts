@@ -17,8 +17,18 @@ export type LowSpaceRun = {
   manual: boolean;
   steps: LowSpaceStepRecord[];
   notes: string[];
+  cancelled?: boolean;
 };
-export type LowSpaceProgress = { drive: string; step: LowSpaceStep | null };
+export type LowSpaceProgress = {
+  drive: string;
+  step: LowSpaceStep | null;
+  item: string | null;
+  label: string | null;
+  freeStart: number;
+  free: number;
+  goal: number;
+  cancelling: boolean;
+};
 export type DiskSpace = { root: string; total: number; free: number };
 export type LowSpaceStatus = {
   enabled: boolean; thresholdPercent: number; running: LowSpaceProgress | null; runs: LowSpaceRun[]; disks: DiskSpace[];
@@ -38,6 +48,18 @@ export const lowSpaceStatus = () => invoke<LowSpaceStatus>("low_space_status");
 export const saveLowSpace = (enabled: boolean, thresholdPercent: number) =>
   invoke<LowSpaceStatus>("low_space_settings_set", { update: { enabled, thresholdPercent } });
 export const checkLowSpaceNow = () => invoke<LowSpaceCheck>("low_space_check_now");
+export const cancelLowSpace = () => invoke<boolean>("low_space_cancel");
+
+/** Which step of how many, counted from one. */
+export const stepNumber = (step: LowSpaceStep) => (Object.keys(STEP_LABEL) as LowSpaceStep[]).indexOf(step) + 1;
+export const STEP_COUNT = Object.keys(STEP_LABEL).length;
+
+/** How far a run is towards its goal, 0–100; null when the disk started at or past it. */
+export function progressPercent(progress: Pick<LowSpaceProgress, "freeStart" | "free" | "goal">): number | null {
+  const need = progress.goal - progress.freeStart;
+  if (need <= 0) return null;
+  return Math.max(0, Math.min(100, Math.round((progress.free - progress.freeStart) * 100 / need)));
+}
 
 /** A disk as people say it: `D:` rather than `D:\`. */
 export const driveName = (root: string) => root.replace(/[\\/]+$/, "") || "/";

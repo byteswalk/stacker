@@ -1,7 +1,7 @@
 //! Watching the disks: a look every five minutes, and a cleanup of each one that is low.
 
 use super::find::{self, Env};
-use super::model::{CheckOutcome, DiskSpace, Progress, RunRecord, Step};
+use super::model::{CheckOutcome, DiskSpace, Progress, RunRecord};
 use super::run::{self, System};
 use super::settings;
 use crate::sessions::leftovers::scan::Env as Guard;
@@ -14,11 +14,15 @@ use std::sync::Mutex;
 use std::time::Duration;
 use tauri::Emitter;
 
-const FIRST_LOOK: Duration = Duration::from_secs(90);
-const LOOK_EVERY: Duration = Duration::from_secs(300);
-const HOUR: u64 = 3600;
-const DAY: u64 = 86_400;
-const GIB: u64 = 1 << 30;
+const FIRST_LOOK: Duration = Duration::from_secs(60);
+const LOOK_EVERY: Duration = Duration::from_secs(120);
+/// A disk just cleaned is left alone this long, so one cleanup is not followed by another
+/// before anything has changed.
+pub const AGAIN_AFTER: u64 = 10 * 60;
+/// Used since the last cleanup, this much is reason enough to clean again.
+pub const USED_SINCE: u64 = 512 << 20;
+/// A disk still low with nothing new on it is tried again this often.
+pub const RETRY_EVERY: u64 = 2 * 60 * 60;
 
 /// What the page hears when a cleanup finished, with its record.
 pub const EVENT: &str = "low-space-cleaned";
@@ -29,6 +33,25 @@ const HISTORY_TITLE: &str = "空间不足自动清理";
 const NO_ADMIN: &str = "Windows 系统临时目录需要管理员权限，没有清理";
 
 static BUSY: AtomicBool = AtomicBool::new(false);
+/// Set from the page to stop the cleanup in progress.
+static CANCEL: AtomicBool = AtomicBool::new(false);
+
+fn cancel_requested() -> bool {
+    CANCEL.load(Ordering::SeqCst)
+}
+
+/// Asks the cleanup in progress to stop after the item in hand. False when none runs.
+pub fn cancel(app: &tauri::AppHandle) -> bool {
+    if !BUSY.load(Ordering::SeqCst) {
+        return false;
+    }
+    CANCEL.store(true, Ordering::SeqCst);
+    if let Some(mut progress) = running() {
+        progress.cancelling = true;
+        set_running(app, Some(progress));
+    }
+    true
+}
 static RUNNING: Mutex<Option<Progress>> = Mutex::new(None);
 
 pub fn running() -> Option<Progress> {
@@ -46,14 +69,15 @@ fn same_root(left: &str, right: &str) -> bool {
     find::norm(Path::new(left)) == find::norm(Path::new(right))
 }
 
-/// Whether a disk that is low again is cleaned again: not within an hour of its last run,
-/// and then once more than a gigabyte has been used since, or a day has passed.
+/// Whether a disk that is low again is cleaned again: not within ten minutes of its last run,
+/// and then once more than half a gigabyte has been used since, or two hours have passed.
 pub fn due(runs: &[RunRecord], disk: &DiskSpace, now: u64) -> bool {
     let Some(last) = runs.iter().find(|run| same_root(&run.drive, &disk.root)) else {
         return true;
     };
     let since = now.saturating_sub(last.finished_at);
-    since >= DAY || (since >= HOUR && disk.free.saturating_add(GIB) < last.free_after)
+    since >= RETRY_EVERY
+        || (since >= AGAIN_AFTER && disk.free.saturating_add(USED_SINCE) < last.free_after)
 }
 
 /// The disks to clean now. Asked for from the page, every low disk is.
@@ -177,27 +201,34 @@ impl Drop for Busy<'_> {
 
 fn clean(app: &tauri::AppHandle, low: Vec<DiskSpace>, threshold_percent: u8, manual: bool) {
     let _busy = Busy(app);
+    CANCEL.store(false, Ordering::SeqCst);
     let env = system_env();
     let roots: Vec<String> = super::disks().into_iter().map(|disk| disk.root).collect();
     for disk in low {
+        if cancel_requested() {
+            break;
+        }
         set_running(
             app,
             Some(Progress {
                 drive: disk.root.clone(),
                 step: None,
+                item: None,
+                label: None,
+                free_start: disk.free,
+                free: disk.free,
+                goal: run::goal(disk.total, threshold_percent),
+                cancelling: false,
             }),
         );
-        let drive = disk.root.clone();
-        let on_step = Box::new(move |step: Step| {
-            set_running(
-                app,
-                Some(Progress {
-                    drive: drive.clone(),
-                    step: Some(step),
-                }),
-            )
-        });
-        let mut source = System::new(disk.root.clone(), roots.clone(), &env, on_step);
+        let on_progress = Box::new(move |progress: Progress| set_running(app, Some(progress)));
+        let mut source = System::new(
+            disk.root.clone(),
+            roots.clone(),
+            &env,
+            on_progress,
+            &cancel_requested,
+        );
         let now = crate::sessions::now();
         let mut record = run::run_disk(&disk, threshold_percent, manual, now, &mut source);
         let system_temp_here = run::system_temp().is_some_and(|temp| {
@@ -242,7 +273,7 @@ fn look(app: &tauri::AppHandle) {
     clean(app, low, settings.threshold_percent, false);
 }
 
-/// Looks a minute and a half after start, then every five minutes.
+/// Looks a minute after start, then every two minutes.
 pub fn start(app: tauri::AppHandle) {
     let started = std::thread::Builder::new()
         .name("low-space".into())
