@@ -42,6 +42,9 @@ export function SpacePanel() {
   useEffect(() => { void load(false); }, [load]);
 
   const lit = useMemo(() => (report && focus ? related(report, focus) : null), [report, focus]);
+  // The first cards, plus any card linked to the focused one, so a lit card is never folded away.
+  const firstAndLit = <T,>(cards: T[], keyOf: (c: T) => string): T[] =>
+    cards.filter((c, i) => i < FIRST || (lit?.has(keyOf(c)) ?? false));
   const stateOf = (key: string): "" | "on" | "dim" | "rel" => (!lit ? "" : key === focus ? "on" : lit.has(key) ? "rel" : "dim");
   const sharedBytes = useMemo(() => new Map(report?.shared.map((p) => [p.key, p.items.filter((i) => i.kind !== "stale" && i.kind !== "incremental").reduce((n, i) => n + i.bytes, 0)]) ?? []), [report]);
 
@@ -99,7 +102,7 @@ export function SpacePanel() {
 
     <div className="sp-label"><b>{tr("共用空间")}</b><small>{tr("构建产物和依赖 · 清理一次，所有用到它的会话一起释放")}</small></div>
     <div className="sp-grid three">
-      {(showAll.shared ? shared : shared.slice(0, FIRST)).map((p) => {
+      {(showAll.shared ? shared : firstAndLit(shared, (p) => `shared:${p.key}`)).map((p) => {
         return <SharedCard key={p.key} card={p} state={stateOf(`shared:${p.key}`)} verdicts={verdicts} picked={picked}
           onFocus={() => setFocus((f) => (f === `shared:${p.key}` ? null : `shared:${p.key}`))}
           onTick={() => tickCard(p.items)} onOpen={() => setSheet({ title: p.name, items: p.items })} />;
@@ -109,7 +112,7 @@ export function SpacePanel() {
 
     <div className="sp-label"><b>{tr("会话")}</b><small>{tr("点一张卡片，看它用到了哪些共用空间")}</small></div>
     <div className="sp-grid two">
-      {(showAll.sessions ? sessions : sessions.slice(0, FIRST)).map((s) => {
+      {(showAll.sessions ? sessions : firstAndLit(sessions, (s) => `session:${s.id}`)).map((s) => {
         return <SessionCard key={s.id} card={s} state={stateOf(`session:${s.id}`)} picked={picked} verdicts={verdicts}
           sharedBytes={s.shared.reduce((n, k) => n + (sharedBytes.get(k) ?? 0), 0)}
           onFocus={() => setFocus((f) => (f === `session:${s.id}` ? null : `session:${s.id}`))}
