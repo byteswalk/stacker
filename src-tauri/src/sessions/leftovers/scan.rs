@@ -73,7 +73,7 @@ pub(super) fn norm(path: &Path) -> String {
         .to_lowercase()
 }
 
-fn inside(child: &str, parent: &str) -> bool {
+pub(super) fn inside(child: &str, parent: &str) -> bool {
     !parent.is_empty() && (child == parent || child.starts_with(&format!("{parent}\\")))
 }
 

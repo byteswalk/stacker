@@ -2,7 +2,7 @@
 //! opened in a folder that only holds projects, and every Antigravity session (it records no
 //! folder), works in the projects of the files it read or wrote.
 
-use super::scan::{norm, why_skipped, Env};
+use super::scan::{inside, norm, why_skipped, Env};
 use crate::sessions::model::{Agent, Session};
 use serde_json::Value;
 use std::collections::{BTreeSet, HashMap};
@@ -56,17 +56,22 @@ fn absolute(text: &str, base: Option<&str>) -> Option<PathBuf> {
     }
 }
 
-/// The files and folders one transcript says the session touched.
-fn touched(session: &Session, env: &Env) -> Vec<PathBuf> {
-    let mut found = Vec::new();
-    let file = match session.agent {
+/// The transcript file `touched` reads.
+fn source(session: &Session, env: &Env) -> PathBuf {
+    match session.agent {
         Agent::Antigravity => {
             let logs = env.brain.join(&session.native_id).join(".system_generated").join("logs");
             let full = logs.join("transcript_full.jsonl");
             if full.is_file() { full } else { logs.join("transcript.jsonl") }
         }
         _ => PathBuf::from(&session.path),
-    };
+    }
+}
+
+/// The files and folders one transcript says the session touched.
+fn touched(session: &Session, env: &Env) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    let file = source(session, env);
     let Ok(reader) = crate::sessions::rollout::open(&file) else {
         return found;
     };
@@ -132,7 +137,7 @@ static TOUCHED: Mutex<Option<Memo>> = Mutex::new(None);
 
 /// `touched`, remembered while the transcript stays the same size and age.
 fn touched_cached(session: &Session, env: &Env) -> Vec<PathBuf> {
-    let key = PathBuf::from(&session.path);
+    let key = source(session, env);
     let stamp = std::fs::metadata(&key).ok().and_then(|m| Some((m.len(), m.modified().ok()?)));
     if let (Some(stamp), Ok(guard)) = (stamp, TOUCHED.lock()) {
         if let Some((seen, paths)) = guard.as_ref().and_then(|m| m.get(&key)) {
@@ -162,7 +167,7 @@ pub fn link(sessions: &[Session], env: &Env) -> Vec<(String, Vec<PathBuf>)> {
                     roots.insert(root);
                 }
                 _ => {
-                    let inside_cwd = |p: &Path| s.project.path.is_empty() || norm(p).starts_with(&norm(&cwd));
+                    let inside_cwd = |p: &Path| s.project.path.is_empty() || inside(&norm(p), &norm(&cwd));
                     for path in touched_cached(s, env).iter().filter(|p| inside_cwd(p)) {
                         roots.extend(project_of(path, env));
                     }
@@ -259,5 +264,62 @@ mod tests {
         fs::write(&log, format!("{line}\n")).unwrap();
         let s = at(Agent::Antigravity, "g1", Path::new(""), &dir.path().join("g1.db"));
         assert_eq!(link(&[s], &e), vec![("g1".to_string(), vec![a])]);
+    }
+
+    #[test]
+    fn a_growing_antigravity_log_is_read_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let e = env(dir.path());
+        let a = project(dir.path(), "work/a", "pyproject.toml");
+        let b = project(dir.path(), "work/b", "go.mod");
+        let log = e.brain.join("g2").join(".system_generated").join("logs").join("transcript.jsonl");
+        fs::create_dir_all(log.parent().unwrap()).unwrap();
+        let read = |p: PathBuf| {
+            let arg = serde_json::to_string(&p.to_string_lossy()).unwrap();
+            serde_json::json!({"tool_calls": [{"name": "read_file", "args": {"Path": arg}}]}).to_string()
+        };
+        fs::write(&log, format!("{}
+", read(a.join("main.py")))).unwrap();
+        let s = at(Agent::Antigravity, "g2", Path::new(""), &dir.path().join("g2.db"));
+        assert_eq!(link(std::slice::from_ref(&s), &e), vec![("g2".to_string(), vec![a.clone()])]);
+        fs::write(&log, format!("{}
+{}
+", read(a.join("main.py")), read(b.join("x.go")))).unwrap();
+        assert_eq!(link(&[s], &e), vec![("g2".to_string(), vec![a, b])]);
+    }
+
+    #[test]
+    fn codex_apply_patch_paths_are_relative_to_the_turn_cwd() {
+        let dir = tempfile::tempdir().unwrap();
+        let e = env(dir.path());
+        let a = project(dir.path(), "work/a", "package.json");
+        let parent = dir.path().join("work");
+        let transcript = dir.path().join("codex").join("c1.jsonl");
+        fs::create_dir_all(transcript.parent().unwrap()).unwrap();
+        let ctx = serde_json::json!({"type": "turn_context", "payload": {"cwd": parent}}).to_string();
+        let call = serde_json::json!({"type": "response_item", "payload": {"type": "custom_tool_call", "name": "apply_patch", "input": "*** Begin Patch
+*** Add File: a/x.ts
++hi
+*** End Patch"}}).to_string();
+        fs::write(&transcript, format!("{ctx}
+{call}
+")).unwrap();
+        let links = link(&[at(Agent::Codex, "c1", &parent, &transcript)], &e);
+        assert_eq!(links, vec![("c1".to_string(), vec![a])]);
+    }
+
+    #[test]
+    fn a_sibling_folder_sharing_a_prefix_is_not_inside_the_cwd() {
+        let dir = tempfile::tempdir().unwrap();
+        let e = env(dir.path());
+        project(dir.path(), "work2/a", ".git");
+        project(dir.path(), "work/z", ".git");
+        let parent = dir.path().join("work");
+        let transcript = dir.path().join("claude").join("s3.jsonl");
+        fs::create_dir_all(transcript.parent().unwrap()).unwrap();
+        let line = serde_json::json!({"cwd": parent, "message": {"content": [{"type": "tool_use", "input": {"file_path": dir.path().join("work2/a/x.rs")}}]}}).to_string();
+        fs::write(&transcript, format!("{line}
+")).unwrap();
+        assert!(link(&[at(Agent::Claude, "s3", &parent, &transcript)], &e)[0].1.is_empty());
     }
 }
