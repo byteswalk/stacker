@@ -580,6 +580,16 @@ pub fn scan(root: &Path) -> Result<JunkReport, String> {
 /// Deletes the named items after checking each one again: still inside the project, still
 /// something a rule recognises, and not a link pointing somewhere else.
 pub fn clean(root: &Path, ids: &[String]) -> Result<JunkCleaned, String> {
+    let protection = crate::space_analysis::protection::current()?;
+    clean_with(root, ids, &protection)
+}
+
+/// `clean`, with the protection list given: what it covers stays and counts as failed.
+pub(crate) fn clean_with(
+    root: &Path,
+    ids: &[String],
+    protection: &crate::space_analysis::protection::Protection,
+) -> Result<JunkCleaned, String> {
     let report = scan(root)?;
     let mut cleaned = JunkCleaned {
         removed: Vec::new(),
@@ -592,7 +602,7 @@ pub fn clean(root: &Path, ids: &[String]) -> Result<JunkCleaned, String> {
             continue;
         };
         let path = PathBuf::from(&found.path);
-        if !path.starts_with(root) || is_link(&path) {
+        if !path.starts_with(root) || is_link(&path) || protection.is_protected(&path) {
             cleaned.failed.push(id.clone());
             continue;
         }
@@ -670,6 +680,27 @@ mod tests {
         assert!(ids.contains(&"dist"), "{ids:?}");
         assert!(!ids.contains(&"src"), "source is never offered");
         assert_eq!(report.recommended, 1400);
+    }
+
+    #[test]
+    fn a_protected_item_stays_and_is_reported_as_failed() {
+        use crate::space_analysis::protection::{Protection, ProtectionList, Rule, RuleKind};
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        write(&root.join("package.json"), 40);
+        write(&root.join("node_modules").join("x").join("a.js"), 900);
+        let protection = Protection::from_list(&ProtectionList {
+            rules: vec![Rule {
+                kind: RuleKind::Path,
+                value: root.join("node_modules").to_string_lossy().into_owned(),
+                note: None,
+                added_at: 0,
+            }],
+        });
+        let ids = vec!["node_modules".to_string()];
+        let cleaned = clean_with(root, &ids, &protection).unwrap();
+        assert_eq!(cleaned.failed, ids);
+        assert!(root.join("node_modules").exists());
     }
 
     /// `dist` in a folder with no project file of its own could be anything.

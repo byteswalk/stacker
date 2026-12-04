@@ -7,8 +7,14 @@
 //! or the program needs in both places; and each file must still be the one the scan saw.
 
 use super::model::{CleanupItemState, CleanupTaskState};
+use super::protection::Protection;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
+
+/// On the user's protection list.
+const USER_PROTECTED: &str = "userProtected";
+/// The protection list could not be read, so nothing was removed.
+const PROTECTION_UNREADABLE: &str = "protectionUnreadable";
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -112,6 +118,7 @@ fn recycle(path: &Path) -> Result<(), String> {
 fn remove_one(
     file: &FileToRemove,
     roots: &[PathBuf],
+    protection: &Protection,
     permanent: bool,
 ) -> Result<u64, RemovalFailure> {
     let path = Path::new(&file.path);
@@ -121,6 +128,9 @@ fn remove_one(
     };
     if is_protected_with(path, roots) || really_protected(path, roots) {
         return Err(fail("protected"));
+    }
+    if protection.is_protected(path) {
+        return Err(fail(USER_PROTECTED));
     }
     let meta = std::fs::symlink_metadata(path).map_err(|_| fail("missing"))?;
     if !meta.is_file() || meta.len() != file.bytes {
@@ -141,11 +151,37 @@ fn remove_one(
 }
 
 pub fn remove(files: &[FileToRemove], permanent: bool) -> RemovalResult {
+    match super::protection::current() {
+        Ok(protection) => remove_with(files, &protection, permanent),
+        Err(_) => refused(files),
+    }
+}
+
+/// The protection list could not be read: nothing goes, and each item says so.
+fn refused(items: &[FileToRemove]) -> RemovalResult {
+    RemovalResult {
+        removed: 0,
+        released_bytes: 0,
+        failures: items
+            .iter()
+            .map(|item| RemovalFailure {
+                path: item.path.clone(),
+                reason: PROTECTION_UNREADABLE.into(),
+            })
+            .collect(),
+    }
+}
+
+pub(crate) fn remove_with(
+    files: &[FileToRemove],
+    protection: &Protection,
+    permanent: bool,
+) -> RemovalResult {
     let roots = system_roots();
     let mut result = RemovalResult::default();
     let mut history = Vec::new();
     for file in files {
-        match remove_one(file, &roots, permanent) {
+        match remove_one(file, &roots, protection, permanent) {
             Ok(bytes) => {
                 result.removed += 1;
                 result.released_bytes += bytes;
@@ -237,6 +273,7 @@ fn remove_folder(
     path: &str,
     roots: &[PathBuf],
     home: Option<&Path>,
+    protection: &Protection,
     permanent: bool,
 ) -> Result<(), RemovalFailure> {
     let fail = |reason: &str| RemovalFailure {
@@ -248,6 +285,9 @@ fn remove_folder(
         || std::fs::canonicalize(folder).is_ok_and(|real| folder_off_limits(&real, roots, home))
     {
         return Err(fail("protected"));
+    }
+    if protection.is_protected(folder) {
+        return Err(fail(USER_PROTECTED));
     }
     let meta = std::fs::symlink_metadata(folder).map_err(|_| fail("missing"))?;
     // A link or other reparse point (a junction, a cloud placeholder) is not the folder the
@@ -265,6 +305,17 @@ fn remove_folder(
 /// Removes whole folders (projects), to the Recycle Bin unless `permanent`. `bytes` is what the
 /// scan counted for each, which is what the result reports as freed.
 pub fn remove_folders(folders: &[FileToRemove], permanent: bool) -> RemovalResult {
+    match super::protection::current() {
+        Ok(protection) => remove_folders_with(folders, &protection, permanent),
+        Err(_) => refused(folders),
+    }
+}
+
+pub(crate) fn remove_folders_with(
+    folders: &[FileToRemove],
+    protection: &Protection,
+    permanent: bool,
+) -> RemovalResult {
     let roots = system_roots();
     let home = dirs::home_dir();
     let mut result = RemovalResult::default();
@@ -289,7 +340,7 @@ pub fn remove_folders(folders: &[FileToRemove], permanent: bool) -> RemovalResul
             });
             continue;
         }
-        let outcome = remove_folder(&folder.path, &roots, home.as_deref(), permanent);
+        let outcome = remove_folder(&folder.path, &roots, home.as_deref(), protection, permanent);
         if outcome.is_ok() {
             taken.push(normalized(Path::new(&folder.path)));
         }
@@ -358,6 +409,33 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_protected_file_is_not_removed() {
+        use crate::space_analysis::protection::{ProtectionList, Rule, RuleKind};
+        let temp = tempfile::tempdir().unwrap();
+        let file = temp.path().join("keep.bin");
+        std::fs::write(&file, vec![1u8; 10]).unwrap();
+        let protection = Protection::from_list(&ProtectionList {
+            rules: vec![Rule {
+                kind: RuleKind::Path,
+                value: temp.path().to_string_lossy().into_owned(),
+                note: None,
+                added_at: 0,
+            }],
+        });
+        let result = remove_with(
+            &[FileToRemove {
+                path: file.to_string_lossy().into_owned(),
+                bytes: 10,
+            }],
+            &protection,
+            true,
+        );
+        assert_eq!(result.removed, 0);
+        assert_eq!(result.failures[0].reason, USER_PROTECTED);
+        assert!(file.exists());
+    }
+
+    #[test]
     fn climbing_dots_and_verbatim_prefixes_do_not_hide_a_protected_path() {
         let roots = vec![PathBuf::from(r"C:\Windows")];
         for path in [
@@ -399,7 +477,9 @@ mod tests {
             bytes: 1,
         };
         assert_eq!(
-            remove_one(&file, &roots, true).unwrap_err().reason,
+            remove_one(&file, &roots, &Protection::default(), true)
+                .unwrap_err()
+                .reason,
             "protected"
         );
         assert!(protected.path().join("x.dll").exists());
@@ -476,18 +556,26 @@ mod tests {
         std::fs::create_dir_all(project.join("src")).unwrap();
         std::fs::write(project.join("src").join("main.rs"), b"fn main() {}").unwrap();
         let path = project.to_string_lossy().into_owned();
-        assert!(remove_folder(&path, &[], None, true).is_ok());
+        assert!(remove_folder(&path, &[], None, &Protection::default(), true).is_ok());
         assert!(!project.exists());
         assert_eq!(
-            remove_folder(&path, &[], None, true).unwrap_err().reason,
+            remove_folder(&path, &[], None, &Protection::default(), true)
+                .unwrap_err()
+                .reason,
             "missing"
         );
         let file = dir.path().join("note.txt");
         std::fs::write(&file, b"x").unwrap();
         assert_eq!(
-            remove_folder(&file.to_string_lossy(), &[], None, true)
-                .unwrap_err()
-                .reason,
+            remove_folder(
+                &file.to_string_lossy(),
+                &[],
+                None,
+                &Protection::default(),
+                true
+            )
+            .unwrap_err()
+            .reason,
             "changed"
         );
     }
@@ -502,17 +590,27 @@ mod tests {
             bytes,
         };
         assert_eq!(
-            remove_one(&file(4), &[], true).unwrap_err().reason,
+            remove_one(&file(4), &[], &Protection::default(), true)
+                .unwrap_err()
+                .reason,
             "changed"
         );
         let gone = FileToRemove {
             path: dir.path().join("gone").to_string_lossy().into_owned(),
             bytes: 1,
         };
-        assert_eq!(remove_one(&gone, &[], true).unwrap_err().reason, "missing");
+        assert_eq!(
+            remove_one(&gone, &[], &Protection::default(), true)
+                .unwrap_err()
+                .reason,
+            "missing"
+        );
         assert!(path.exists());
         // The right size goes.
-        assert_eq!(remove_one(&file(5), &[], true).unwrap(), 5);
+        assert_eq!(
+            remove_one(&file(5), &[], &Protection::default(), true).unwrap(),
+            5
+        );
         assert!(!path.exists());
     }
 }
