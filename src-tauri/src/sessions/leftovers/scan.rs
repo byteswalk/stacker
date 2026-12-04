@@ -7,8 +7,8 @@ use super::model::{
 use super::settings::Settings;
 use super::slim;
 use crate::project_junk::{self, JunkKind};
-use crate::space_analysis::protection::Protection;
 use crate::sessions::model::{Agent, Roots, Session};
+use crate::space_analysis::protection::Protection;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -46,7 +46,10 @@ pub struct Env {
 
 impl Env {
     pub fn system(roots: &Roots) -> Result<Env, String> {
-        Ok(Env::system_with(roots, crate::space_analysis::protection::current()?))
+        Ok(Env::system_with(
+            roots,
+            crate::space_analysis::protection::current()?,
+        ))
     }
 
     /// The machine with the protection list the caller already holds. low_space passes a
@@ -64,7 +67,8 @@ impl Env {
             Some(std::env::temp_dir()),
             Some(PathBuf::from(&roots.claude)),
             Some(PathBuf::from(&roots.codex)),
-            (!roots.antigravity.is_empty()).then(|| PathBuf::from(&roots.antigravity).join("brain")),
+            (!roots.antigravity.is_empty())
+                .then(|| PathBuf::from(&roots.antigravity).join("brain")),
         ]
         .into_iter()
         .flatten()
@@ -300,7 +304,9 @@ fn groups<'a>(sessions: &'a [Session], links: &[(String, Vec<PathBuf>)]) -> Vec<
     let by_id: HashMap<&str, &Session> = sessions.iter().map(|s| (s.id.as_str(), s)).collect();
     let mut by_key: HashMap<String, Group> = HashMap::new();
     for (id, roots) in links {
-        let Some(session) = by_id.get(id.as_str()) else { continue };
+        let Some(session) = by_id.get(id.as_str()) else {
+            continue;
+        };
         for root in roots {
             let key = norm(root);
             by_key
@@ -367,7 +373,11 @@ pub fn scan_with(sessions: &[Session], settings: &Settings, env: &Env) -> Scan {
     // A project is in use when a session is at work in it or in a project around it.
     let at_work: Vec<&String> = groups
         .iter()
-        .filter(|g| g.sessions.iter().any(|s| s.updated_at + IN_USE_SECONDS >= env.now))
+        .filter(|g| {
+            g.sessions
+                .iter()
+                .any(|s| s.updated_at + IN_USE_SECONDS >= env.now)
+        })
         .map(|g| &g.key)
         .collect();
 
@@ -746,8 +756,14 @@ pub fn scan_with(sessions: &[Session], settings: &Settings, env: &Env) -> Scan {
         )
     });
     // Old profiles and the incremental cache are inside a build folder already counted.
-    let counted = |i: &&LeftoverItem| !matches!(i.kind, LeftoverKind::Stale | LeftoverKind::Incremental);
-    let shared_total = shared.iter().flat_map(|p| p.items.iter()).filter(counted).map(|i| i.bytes).sum();
+    let counted =
+        |i: &&LeftoverItem| !matches!(i.kind, LeftoverKind::Stale | LeftoverKind::Incremental);
+    let shared_total = shared
+        .iter()
+        .flat_map(|p| p.items.iter())
+        .filter(counted)
+        .map(|i| i.bytes)
+        .sum();
     let recommended = shared
         .iter()
         .flat_map(|p| p.items.iter())
@@ -782,7 +798,8 @@ pub fn scan_with(sessions: &[Session], settings: &Settings, env: &Env) -> Scan {
             own_total,
             agents,
             recommended,
-            disk_free: crate::space_analysis::low_space::space_of(&claude_drive).map(|(_, free)| free),
+            disk_free: crate::space_analysis::low_space::space_of(&claude_drive)
+                .map(|(_, free)| free),
             scanned_at: env.now,
             settings: settings.clone(),
         },
@@ -796,7 +813,9 @@ pub(super) fn volume_root(path: &Path) -> String {
     let mut root = String::new();
     for part in path.components() {
         match part {
-            Component::Prefix(_) | Component::RootDir => root.push_str(&part.as_os_str().to_string_lossy()),
+            Component::Prefix(_) | Component::RootDir => {
+                root.push_str(&part.as_os_str().to_string_lossy())
+            }
             _ => break,
         }
     }

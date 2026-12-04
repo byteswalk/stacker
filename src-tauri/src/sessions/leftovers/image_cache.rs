@@ -41,7 +41,12 @@ fn load() -> HashMap<String, Entry> {
 
 fn stamp(path: &Path) -> Option<(u64, u64)> {
     let meta = std::fs::metadata(path).ok()?;
-    let modified = meta.modified().ok()?.duration_since(UNIX_EPOCH).ok()?.as_secs();
+    let modified = meta
+        .modified()
+        .ok()?
+        .duration_since(UNIX_EPOCH)
+        .ok()?
+        .as_secs();
     Some((meta.len(), modified))
 }
 
@@ -55,7 +60,10 @@ pub fn images_in(path: &Path) -> Measure {
         return slim::measure(path).unwrap_or_default();
     };
     let map = guard.get_or_insert_with(load);
-    if let Some(e) = map.get(&key).filter(|e| e.len == len && e.modified == modified) {
+    if let Some(e) = map
+        .get(&key)
+        .filter(|e| e.len == len && e.modified == modified)
+    {
         return Measure {
             bytes: e.bytes,
             images: e.images,
@@ -101,7 +109,9 @@ pub fn mark_spent(path: &Path) {
     let entry = match known {
         Some(entry) => entry,
         None => {
-            let Ok(found) = slim::measure(path) else { return };
+            let Ok(found) = slim::measure(path) else {
+                return;
+            };
             Entry {
                 path: path.to_string_lossy().into_owned(),
                 len,

@@ -151,10 +151,7 @@ pub fn verify(
 }
 
 /// Cleans one item. A folder that cannot go (a file in use) does not stop the others.
-fn clean_one(
-    operation: &Operation,
-    protection: &Protection,
-) -> (u64, Vec<String>) {
+fn clean_one(operation: &Operation, protection: &Protection) -> (u64, Vec<String>) {
     let mut freed = 0;
     let mut failures = Vec::new();
     for path in &operation.paths {

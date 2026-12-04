@@ -621,7 +621,11 @@ mod tests {
         assert_eq!(finish_codex_delete(&root, &s), Err("E_LINK".to_string()));
         assert!(auth.exists());
         // A folder named like a rollout is not a file to remove either.
-        s.path = root.join("sessions").join("x.jsonl").to_string_lossy().into_owned();
+        s.path = root
+            .join("sessions")
+            .join("x.jsonl")
+            .to_string_lossy()
+            .into_owned();
         assert_eq!(finish_codex_delete(&root, &s), Err("E_LINK".to_string()));
         assert!(root.join("sessions").join("x.jsonl").is_dir());
     }

@@ -546,7 +546,9 @@ impl<W: Write + std::io::Seek> Packer<W> {
     fn file(&mut self, entry: &str, source: &Path) -> Result<(), String> {
         // A compressed Codex rollout is packed as the plain text the thread row names.
         let mut input: Box<dyn std::io::Read> = if super::rollout::is_zst(source) {
-            Box::new(super::rollout::open(source).map_err(|e| format!("{}：{e}", source.display()))?)
+            Box::new(
+                super::rollout::open(source).map_err(|e| format!("{}：{e}", source.display()))?,
+            )
         } else {
             Box::new(File::open(source).map_err(|e| format!("{}：{e}", source.display()))?)
         };
@@ -1443,7 +1445,9 @@ mod tests {
             zip: zip::ZipWriter::new(std::io::Cursor::new(Vec::new())),
             count: 0,
         };
-        packer.file(&format!("sessions/codex/abc/{rel}"), &path).unwrap();
+        packer
+            .file(&format!("sessions/codex/abc/{rel}"), &path)
+            .unwrap();
         let mut zip = zip::ZipArchive::new(packer.zip.finish().unwrap()).unwrap();
         let mut entry = zip.by_index(0).unwrap();
         assert!(entry.name().unwrap().ends_with(".jsonl"));

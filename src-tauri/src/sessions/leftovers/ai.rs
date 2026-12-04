@@ -21,7 +21,11 @@ fn first_names(paths: &[std::path::PathBuf]) -> Vec<String> {
     let mut names = Vec::new();
     for path in paths {
         if let Ok(entries) = std::fs::read_dir(path) {
-            names.extend(entries.flatten().map(|e| e.file_name().to_string_lossy().into_owned()));
+            names.extend(
+                entries
+                    .flatten()
+                    .map(|e| e.file_name().to_string_lossy().into_owned()),
+            );
         }
         if names.len() >= MAX_NAMES {
             break;
@@ -33,7 +37,13 @@ fn first_names(paths: &[std::path::PathBuf]) -> Vec<String> {
 
 /// The path's last-modified day as YYYY-MM-DD (UTC); `None` when it cannot be read.
 fn modified_date(path: &str) -> Option<String> {
-    let secs = std::fs::metadata(path).ok()?.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?.as_secs();
+    let secs = std::fs::metadata(path)
+        .ok()?
+        .modified()
+        .ok()?
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()?
+        .as_secs();
     // Civil-from-days (Howard Hinnant).
     let z = (secs / 86_400) as i64 + 719_468;
     let era = z.div_euclid(146_097);
@@ -47,7 +57,12 @@ fn modified_date(path: &str) -> Option<String> {
     Some(format!("{year:04}-{month:02}-{day:02}"))
 }
 
-type Asked<'a> = (&'a LeftoverItem, Vec<std::path::PathBuf>, String, Vec<String>);
+type Asked<'a> = (
+    &'a LeftoverItem,
+    Vec<std::path::PathBuf>,
+    String,
+    Vec<String>,
+);
 
 pub fn prompt(items: &[Asked]) -> String {
     let rows: Vec<serde_json::Value> = items
@@ -98,12 +113,22 @@ pub fn parse_review(text: &str, asked: &[String]) -> Result<Vec<AiVerdict>, Stri
 /// The ids, looked up in the last scan; the largest first, at most forty.
 pub fn review(scan: &Scan, ids: &[String]) -> Result<Vec<AiVerdict>, String> {
     let titles = |key: &String| -> Vec<String> {
-        scan.report.sessions.iter().filter(|s| s.shared.contains(key)).take(3).map(|s| s.title.clone()).collect()
+        scan.report
+            .sessions
+            .iter()
+            .filter(|s| s.shared.contains(key))
+            .take(3)
+            .map(|s| s.title.clone())
+            .collect()
     };
     let mut asked: Vec<Asked> = Vec::new();
     for shared in &scan.report.shared {
         for item in shared.items.iter().filter(|i| ids.contains(&i.id)) {
-            let paths = scan.operations.get(&item.id).map(|o| o.paths.clone()).unwrap_or_default();
+            let paths = scan
+                .operations
+                .get(&item.id)
+                .map(|o| o.paths.clone())
+                .unwrap_or_default();
             asked.push((item, paths, shared.name.clone(), titles(&shared.key)));
         }
     }
@@ -137,7 +162,10 @@ mod tests {
 
     #[test]
     fn a_reply_without_a_list_is_an_error() {
-        assert_eq!(parse_review("看不出来", &["a".into()]).unwrap_err(), "E_AI_REPLY");
+        assert_eq!(
+            parse_review("看不出来", &["a".into()]).unwrap_err(),
+            "E_AI_REPLY"
+        );
     }
 
     #[test]
@@ -156,13 +184,27 @@ mod tests {
             recommended: false,
             blocked: None,
         };
-        let text = prompt(&[(&item, vec![dir.path().join("rel")], "datluma".into(), vec!["重构方案".into()])]);
+        let text = prompt(&[(
+            &item,
+            vec![dir.path().join("rel")],
+            "datluma".into(),
+            vec!["重构方案".into()],
+        )]);
         assert!(text.contains("secret.txt") && text.contains("v1") && text.contains("datluma"));
         assert!(!text.contains("TOP-SECRET"));
         assert!(text.contains("旧发布版本") && text.contains("不能重新生成"));
         assert!(!text.contains("都能重新生成，"));
-        let day = text.split("\"modified\": \"").nth(1).expect("modified date").split('"').next().unwrap();
-        assert!(day.len() == 10 && day.as_bytes()[4] == b'-' && day.as_bytes()[7] == b'-', "{day}");
+        let day = text
+            .split("\"modified\": \"")
+            .nth(1)
+            .expect("modified date")
+            .split('"')
+            .next()
+            .unwrap();
+        assert!(
+            day.len() == 10 && day.as_bytes()[4] == b'-' && day.as_bytes()[7] == b'-',
+            "{day}"
+        );
         assert_eq!(modified_date("Z:/definitely/missing"), None);
     }
 }

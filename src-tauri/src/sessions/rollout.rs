@@ -21,14 +21,18 @@ pub fn resolve(path: &str) -> String {
 }
 
 pub fn is_zst(path: &Path) -> bool {
-    path.extension().is_some_and(|e| e.eq_ignore_ascii_case("zst"))
+    path.extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("zst"))
 }
 
 /// The rollout's lines, decompressed on the fly when it is a `.zst`.
 pub fn open(path: &Path) -> std::io::Result<Box<dyn BufRead + Send>> {
     let file = File::open(path)?;
     if is_zst(path) {
-        Ok(Box::new(BufReader::with_capacity(1 << 20, zstd::Decoder::new(file)?)))
+        Ok(Box::new(BufReader::with_capacity(
+            1 << 20,
+            zstd::Decoder::new(file)?,
+        )))
     } else {
         Ok(Box::new(BufReader::with_capacity(1 << 20, file)))
     }
@@ -44,11 +48,18 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let plain = dir.path().join("rollout-1.jsonl");
         let packed = dir.path().join("rollout-1.jsonl.zst");
-        std::fs::write(&packed, zstd::encode_all(&b"{\"a\":1}\n{\"b\":2}\n"[..], 3).unwrap())
-            .unwrap();
+        std::fs::write(
+            &packed,
+            zstd::encode_all(&b"{\"a\":1}\n{\"b\":2}\n"[..], 3).unwrap(),
+        )
+        .unwrap();
         let resolved = resolve(&plain.to_string_lossy());
         assert_eq!(resolved, packed.to_string_lossy());
-        let lines: Vec<String> = open(Path::new(&resolved)).unwrap().lines().map(Result::unwrap).collect();
+        let lines: Vec<String> = open(Path::new(&resolved))
+            .unwrap()
+            .lines()
+            .map(Result::unwrap)
+            .collect();
         assert_eq!(lines, vec!["{\"a\":1}", "{\"b\":2}"]);
     }
 

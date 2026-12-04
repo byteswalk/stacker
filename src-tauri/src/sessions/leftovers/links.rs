@@ -13,15 +13,26 @@ use std::sync::{Mutex, OnceLock};
 use std::time::SystemTime;
 
 const MARKERS: &[&str] = &[
-    ".git", "Cargo.toml", "package.json", "pyproject.toml", "requirements.txt", "go.mod",
-    "pom.xml", "build.gradle", "build.gradle.kts",
+    ".git",
+    "Cargo.toml",
+    "package.json",
+    "pyproject.toml",
+    "requirements.txt",
+    "go.mod",
+    "pom.xml",
+    "build.gradle",
+    "build.gradle.kts",
 ];
 const MAX_UP: usize = 12;
 
 /// The nearest folder at or above `path` that holds a project marker.
 pub fn project_of(path: &Path, env: &Env) -> Option<PathBuf> {
     let path = lexical(path);
-    let mut dir = if path.is_dir() { path } else { path.parent()?.to_path_buf() };
+    let mut dir = if path.is_dir() {
+        path
+    } else {
+        path.parent()?.to_path_buf()
+    };
     for _ in 0..MAX_UP {
         // A folder the session has since removed (or never created) has no marker; look above it.
         if !dir.exists() {
@@ -64,9 +75,17 @@ fn source(session: &Session, env: &Env) -> PathBuf {
     match session.agent {
         Agent::Antigravity if !plain_component(&session.native_id) => PathBuf::new(),
         Agent::Antigravity => {
-            let logs = env.brain.join(&session.native_id).join(".system_generated").join("logs");
+            let logs = env
+                .brain
+                .join(&session.native_id)
+                .join(".system_generated")
+                .join("logs");
             let full = logs.join("transcript_full.jsonl");
-            if full.is_file() { full } else { logs.join("transcript.jsonl") }
+            if full.is_file() {
+                full
+            } else {
+                logs.join("transcript.jsonl")
+            }
         }
         _ => PathBuf::from(&session.path),
     }
@@ -81,7 +100,9 @@ fn workdir_re() -> &'static Regex {
 /// A patch header path: ends at a real newline, a literal backslash-n escape, a quote or a backtick.
 fn patch_file_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| Regex::new(r#"\*\*\* (?:Add|Update) File: ((?:[^\r\n"`\\]|\\\\|\\[^nr])+)"#).unwrap())
+    RE.get_or_init(|| {
+        Regex::new(r#"\*\*\* (?:Add|Update) File: ((?:[^\r\n"`\\]|\\\\|\\[^nr])+)"#).unwrap()
+    })
 }
 
 /// The files and folders one transcript says the session touched.
@@ -93,13 +114,21 @@ fn touched(session: &Session, env: &Env) -> Vec<PathBuf> {
     };
     let mut cwd: Option<String> = None;
     for line in reader.split(b'\n').map_while(Result::ok) {
-        let interesting = [&b"\"tool_use\""[..], b"\"cwd\"", b"tool_calls", b"function_call", b"custom_tool_call"]
-            .iter()
-            .any(|needle| line.windows(needle.len()).any(|w| w == *needle));
+        let interesting = [
+            &b"\"tool_use\""[..],
+            b"\"cwd\"",
+            b"tool_calls",
+            b"function_call",
+            b"custom_tool_call",
+        ]
+        .iter()
+        .any(|needle| line.windows(needle.len()).any(|w| w == *needle));
         if !interesting {
             continue;
         }
-        let Ok(v) = serde_json::from_slice::<Value>(&line) else { continue };
+        let Ok(v) = serde_json::from_slice::<Value>(&line) else {
+            continue;
+        };
         match session.agent {
             Agent::Claude => {
                 if let Some(c) = v.get("cwd").and_then(Value::as_str) {
@@ -111,7 +140,10 @@ fn touched(session: &Session, env: &Env) -> Vec<PathBuf> {
                         continue;
                     }
                     for key in ["file_path", "notebook_path", "path"] {
-                        if let Some(p) = item.pointer(&format!("/input/{key}")).and_then(Value::as_str) {
+                        if let Some(p) = item
+                            .pointer(&format!("/input/{key}"))
+                            .and_then(Value::as_str)
+                        {
                             found.extend(absolute(p, cwd.as_deref()));
                         }
                     }
@@ -122,9 +154,16 @@ fn touched(session: &Session, env: &Env) -> Vec<PathBuf> {
                 if let Some(c) = payload.get("cwd").and_then(Value::as_str) {
                     cwd = Some(c.to_string());
                 }
-                let args = payload.get("arguments").or_else(|| payload.get("input")).and_then(Value::as_str).unwrap_or("");
+                let args = payload
+                    .get("arguments")
+                    .or_else(|| payload.get("input"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
                 if payload.get("name").and_then(Value::as_str) == Some("apply_patch") {
-                    for rest in args.lines().filter_map(|l| l.strip_prefix("*** Add File: ").or_else(|| l.strip_prefix("*** Update File: "))) {
+                    for rest in args.lines().filter_map(|l| {
+                        l.strip_prefix("*** Add File: ")
+                            .or_else(|| l.strip_prefix("*** Update File: "))
+                    }) {
                         found.extend(absolute(rest, cwd.as_deref()));
                     }
                 } else if let Ok(parsed) = serde_json::from_str::<Value>(args) {
@@ -151,8 +190,20 @@ fn touched(session: &Session, env: &Env) -> Vec<PathBuf> {
                 }
             }
             _ => {
-                for call in v.get("tool_calls").and_then(Value::as_array).into_iter().flatten() {
-                    for key in ["Path", "AbsolutePath", "TargetFile", "Workspace", "Cwd", "DirectoryPath"] {
+                for call in v
+                    .get("tool_calls")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                {
+                    for key in [
+                        "Path",
+                        "AbsolutePath",
+                        "TargetFile",
+                        "Workspace",
+                        "Cwd",
+                        "DirectoryPath",
+                    ] {
                         if let Some(p) = call.pointer(&format!("/args/{key}")).and_then(decode) {
                             found.extend(absolute(&p, None));
                         }
@@ -171,7 +222,9 @@ static TOUCHED: Mutex<Option<Memo>> = Mutex::new(None);
 /// `touched`, remembered while the transcript stays the same size and age.
 fn touched_cached(session: &Session, env: &Env) -> Vec<PathBuf> {
     let key = source(session, env);
-    let stamp = std::fs::metadata(&key).ok().and_then(|m| Some((m.len(), m.modified().ok()?)));
+    let stamp = std::fs::metadata(&key)
+        .ok()
+        .and_then(|m| Some((m.len(), m.modified().ok()?)));
     if let (Some(stamp), Ok(guard)) = (stamp, TOUCHED.lock()) {
         if let Some((seen, paths)) = guard.as_ref().and_then(|m| m.get(&key)) {
             if *seen == stamp {
@@ -181,7 +234,9 @@ fn touched_cached(session: &Session, env: &Env) -> Vec<PathBuf> {
     }
     let paths = touched(session, env);
     if let (Some(stamp), Ok(mut guard)) = (stamp, TOUCHED.lock()) {
-        guard.get_or_insert_with(HashMap::new).insert(key, (stamp, paths.clone()));
+        guard
+            .get_or_insert_with(HashMap::new)
+            .insert(key, (stamp, paths.clone()));
     }
     paths
 }
@@ -194,7 +249,9 @@ pub fn link(sessions: &[Session], env: &Env) -> Vec<(String, Vec<PathBuf>)> {
         .map(|s| {
             let cwd = lexical(Path::new(&s.project.path));
             let mut roots: BTreeSet<PathBuf> = BTreeSet::new();
-            let own = (!s.project.path.is_empty()).then(|| project_of(&cwd, env)).flatten();
+            let own = (!s.project.path.is_empty())
+                .then(|| project_of(&cwd, env))
+                .flatten();
             let inside_cwd = |p: &Path| s.project.path.is_empty() || inside(&norm(p), &norm(&cwd));
             for path in touched_cached(s, env).iter().filter(|p| inside_cwd(p)) {
                 roots.extend(project_of(path, env));
@@ -219,7 +276,12 @@ mod tests {
             file_history: root.join("claude").join("file-history"),
             brain: root.join("antigravity").join("brain"),
             home: root.join("home"),
-            protected: vec![root.join("claude"), root.join("codex"), root.join("temp"), root.join("antigravity")],
+            protected: vec![
+                root.join("claude"),
+                root.join("codex"),
+                root.join("temp"),
+                root.join("antigravity"),
+            ],
             running: Vec::new(),
             protection: Default::default(),
         }
@@ -237,7 +299,12 @@ mod tests {
         s.agent = agent;
         s.native_id = id.into();
         s.path = transcript.to_string_lossy().into_owned();
-        s.project = ProjectRef { key: cwd.to_string_lossy().into_owned(), name: String::new(), path: cwd.to_string_lossy().into_owned(), exists: true };
+        s.project = ProjectRef {
+            key: cwd.to_string_lossy().into_owned(),
+            name: String::new(),
+            path: cwd.to_string_lossy().into_owned(),
+            exists: true,
+        };
         s
     }
 
@@ -248,9 +315,15 @@ mod tests {
         let outer = project(dir.path(), "work/app", ".git");
         let inner = project(dir.path(), "work/app/engine", "Cargo.toml");
         fs::create_dir_all(inner.join("src")).unwrap();
-        assert_eq!(project_of(&inner.join("src").join("main.rs"), &e), Some(inner.clone()));
+        assert_eq!(
+            project_of(&inner.join("src").join("main.rs"), &e),
+            Some(inner.clone())
+        );
         assert_eq!(project_of(&outer.join("README.md"), &e), Some(outer));
-        assert_eq!(project_of(&dir.path().join("home").join("notes.txt"), &e), None);
+        assert_eq!(
+            project_of(&dir.path().join("home").join("notes.txt"), &e),
+            None
+        );
     }
 
     #[test]
@@ -263,8 +336,18 @@ mod tests {
         let parent = dir.path().join("work");
         let transcript = dir.path().join("claude").join("s1.jsonl");
         fs::create_dir_all(transcript.parent().unwrap()).unwrap();
-        let line = |p: &Path| serde_json::json!({"cwd": parent, "message": {"content": [{"type": "tool_use", "name": "Edit", "input": {"file_path": p}}]}}).to_string();
-        fs::write(&transcript, format!("{}\n{}\n", line(&a.join("x.ts")), line(&b.join("src").join("y.rs")))).unwrap();
+        let line = |p: &Path| {
+            serde_json::json!({"cwd": parent, "message": {"content": [{"type": "tool_use", "name": "Edit", "input": {"file_path": p}}]}}).to_string()
+        };
+        fs::write(
+            &transcript,
+            format!(
+                "{}\n{}\n",
+                line(&a.join("x.ts")),
+                line(&b.join("src").join("y.rs"))
+            ),
+        )
+        .unwrap();
         let links = link(&[at(Agent::Claude, "s1", &parent, &transcript)], &e);
         assert_eq!(links, vec![("s1".to_string(), vec![a, b])]);
     }
@@ -274,7 +357,15 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let e = env(dir.path());
         let a = project(dir.path(), "work/a", ".git");
-        let links = link(&[at(Agent::Codex, "s2", &a, &dir.path().join("missing.jsonl"))], &e);
+        let links = link(
+            &[at(
+                Agent::Codex,
+                "s2",
+                &a,
+                &dir.path().join("missing.jsonl"),
+            )],
+            &e,
+        );
         assert_eq!(links, vec![("s2".to_string(), vec![a])]);
     }
 
@@ -283,13 +374,25 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let e = env(dir.path());
         let a = project(dir.path(), "work/a", "pyproject.toml");
-        let log = e.brain.join("g1").join(".system_generated").join("logs").join("transcript.jsonl");
+        let log = e
+            .brain
+            .join("g1")
+            .join(".system_generated")
+            .join("logs")
+            .join("transcript.jsonl");
         fs::create_dir_all(log.parent().unwrap()).unwrap();
         // Antigravity stores each argument as JSON text inside the JSON.
         let arg = serde_json::to_string(&a.join("main.py").to_string_lossy()).unwrap();
-        let line = serde_json::json!({"tool_calls": [{"name": "read_file", "args": {"Path": arg}}]}).to_string();
+        let line =
+            serde_json::json!({"tool_calls": [{"name": "read_file", "args": {"Path": arg}}]})
+                .to_string();
         fs::write(&log, format!("{line}\n")).unwrap();
-        let s = at(Agent::Antigravity, "g1", Path::new(""), &dir.path().join("g1.db"));
+        let s = at(
+            Agent::Antigravity,
+            "g1",
+            Path::new(""),
+            &dir.path().join("g1.db"),
+        );
         assert_eq!(link(&[s], &e), vec![("g1".to_string(), vec![a])]);
     }
 
@@ -299,19 +402,48 @@ mod tests {
         let e = env(dir.path());
         let a = project(dir.path(), "work/a", "pyproject.toml");
         let b = project(dir.path(), "work/b", "go.mod");
-        let log = e.brain.join("g2").join(".system_generated").join("logs").join("transcript.jsonl");
+        let log = e
+            .brain
+            .join("g2")
+            .join(".system_generated")
+            .join("logs")
+            .join("transcript.jsonl");
         fs::create_dir_all(log.parent().unwrap()).unwrap();
         let read = |p: PathBuf| {
             let arg = serde_json::to_string(&p.to_string_lossy()).unwrap();
-            serde_json::json!({"tool_calls": [{"name": "read_file", "args": {"Path": arg}}]}).to_string()
+            serde_json::json!({"tool_calls": [{"name": "read_file", "args": {"Path": arg}}]})
+                .to_string()
         };
-        fs::write(&log, format!("{}
-", read(a.join("main.py")))).unwrap();
-        let s = at(Agent::Antigravity, "g2", Path::new(""), &dir.path().join("g2.db"));
-        assert_eq!(link(std::slice::from_ref(&s), &e), vec![("g2".to_string(), vec![a.clone()])]);
-        fs::write(&log, format!("{}
+        fs::write(
+            &log,
+            format!(
+                "{}
+",
+                read(a.join("main.py"))
+            ),
+        )
+        .unwrap();
+        let s = at(
+            Agent::Antigravity,
+            "g2",
+            Path::new(""),
+            &dir.path().join("g2.db"),
+        );
+        assert_eq!(
+            link(std::slice::from_ref(&s), &e),
+            vec![("g2".to_string(), vec![a.clone()])]
+        );
+        fs::write(
+            &log,
+            format!(
+                "{}
 {}
-", read(a.join("main.py")), read(b.join("x.go")))).unwrap();
+",
+                read(a.join("main.py")),
+                read(b.join("x.go"))
+            ),
+        )
+        .unwrap();
         assert_eq!(link(&[s], &e), vec![("g2".to_string(), vec![a, b])]);
     }
 
@@ -323,14 +455,21 @@ mod tests {
         let parent = dir.path().join("work");
         let transcript = dir.path().join("codex").join("c1.jsonl");
         fs::create_dir_all(transcript.parent().unwrap()).unwrap();
-        let ctx = serde_json::json!({"type": "turn_context", "payload": {"cwd": parent}}).to_string();
+        let ctx =
+            serde_json::json!({"type": "turn_context", "payload": {"cwd": parent}}).to_string();
         let call = serde_json::json!({"type": "response_item", "payload": {"type": "custom_tool_call", "name": "apply_patch", "input": "*** Begin Patch
 *** Add File: a/x.ts
 +hi
 *** End Patch"}}).to_string();
-        fs::write(&transcript, format!("{ctx}
+        fs::write(
+            &transcript,
+            format!(
+                "{ctx}
 {call}
-")).unwrap();
+"
+            ),
+        )
+        .unwrap();
         let links = link(&[at(Agent::Codex, "c1", &parent, &transcript)], &e);
         assert_eq!(links, vec![("c1".to_string(), vec![a])]);
     }
@@ -352,7 +491,11 @@ mod tests {
         let transcript = dir.path().join("codex").join("c2.jsonl");
         fs::create_dir_all(transcript.parent().unwrap()).unwrap();
         let js = format!("const r = await tools.exec_command({{cmd:\"git status\",workdir:\"{}\",yield_time_ms:10000}}); text(r.output);", js_string(&a));
-        fs::write(&transcript, format!("{}\n", codex_call("custom_tool_call", "exec", &js))).unwrap();
+        fs::write(
+            &transcript,
+            format!("{}\n", codex_call("custom_tool_call", "exec", &js)),
+        )
+        .unwrap();
         let links = link(&[at(Agent::Codex, "c2", &parent, &transcript)], &e);
         assert_eq!(links, vec![("c2".to_string(), vec![a])]);
     }
@@ -367,8 +510,13 @@ mod tests {
         fs::create_dir_all(transcript.parent().unwrap()).unwrap();
         // The newline inside the JS string is the two characters backslash and n.
         let js = r"tools.apply_patch(`*** Begin Patch\n*** Update File: b/src/x.rs\n@@\n-a\n+b\n*** End Patch`)";
-        let ctx = serde_json::json!({"type": "turn_context", "payload": {"cwd": parent}}).to_string();
-        fs::write(&transcript, format!("{ctx}\n{}\n", codex_call("custom_tool_call", "exec", js))).unwrap();
+        let ctx =
+            serde_json::json!({"type": "turn_context", "payload": {"cwd": parent}}).to_string();
+        fs::write(
+            &transcript,
+            format!("{ctx}\n{}\n", codex_call("custom_tool_call", "exec", js)),
+        )
+        .unwrap();
         let links = link(&[at(Agent::Codex, "c3", &parent, &transcript)], &e);
         assert_eq!(links, vec![("c3".to_string(), vec![b])]);
     }
@@ -420,17 +568,28 @@ mod tests {
         let absolute = dir.path().join("codex").join("r2.jsonl");
         fs::write(&absolute, format!("{}\n", call(&other.to_string_lossy()))).unwrap();
         let links = link(
-            &[at(Agent::Codex, "r1", &parent, &relative), at(Agent::Codex, "r2", &parent, &absolute)],
+            &[
+                at(Agent::Codex, "r1", &parent, &relative),
+                at(Agent::Codex, "r2", &parent, &absolute),
+            ],
             &e,
         );
-        let keys: Vec<Vec<String>> = links.iter().map(|(_, roots)| roots.iter().map(|r| norm(r)).collect()).collect();
+        let keys: Vec<Vec<String>> = links
+            .iter()
+            .map(|(_, roots)| roots.iter().map(|r| norm(r)).collect())
+            .collect();
         assert_eq!(keys, vec![vec![norm(&other)], vec![norm(&other)]]);
-        assert!(links.iter().all(|(_, roots)| roots[0].to_string_lossy() == lexical(&other).to_string_lossy()));
+        assert!(links
+            .iter()
+            .all(|(_, roots)| roots[0].to_string_lossy() == lexical(&other).to_string_lossy()));
     }
 
     #[test]
     fn lexical_resolves_dots_without_climbing_past_the_root() {
-        assert_eq!(lexical(Path::new(r"D:\w\app\..\other\.\x")), PathBuf::from(r"D:\w\other\x"));
+        assert_eq!(
+            lexical(Path::new(r"D:\w\app\..\other\.\x")),
+            PathBuf::from(r"D:\w\other\x")
+        );
         assert_eq!(lexical(Path::new(r"D:\..\w")), PathBuf::from(r"D:\w"));
     }
 
@@ -438,7 +597,12 @@ mod tests {
     fn an_antigravity_id_that_climbs_out_reads_nothing() {
         let dir = tempfile::tempdir().unwrap();
         let e = env(dir.path());
-        let s = at(Agent::Antigravity, "..", Path::new(""), &dir.path().join("g.db"));
+        let s = at(
+            Agent::Antigravity,
+            "..",
+            Path::new(""),
+            &dir.path().join("g.db"),
+        );
         assert_eq!(source(&s, &e), PathBuf::new());
     }
 
@@ -452,8 +616,18 @@ mod tests {
         let transcript = dir.path().join("claude").join("s3.jsonl");
         fs::create_dir_all(transcript.parent().unwrap()).unwrap();
         let line = serde_json::json!({"cwd": parent, "message": {"content": [{"type": "tool_use", "input": {"file_path": dir.path().join("work2/a/x.rs")}}]}}).to_string();
-        fs::write(&transcript, format!("{line}
-")).unwrap();
-        assert!(link(&[at(Agent::Claude, "s3", &parent, &transcript)], &e)[0].1.is_empty());
+        fs::write(
+            &transcript,
+            format!(
+                "{line}
+"
+            ),
+        )
+        .unwrap();
+        assert!(
+            link(&[at(Agent::Claude, "s3", &parent, &transcript)], &e)[0]
+                .1
+                .is_empty()
+        );
     }
 }

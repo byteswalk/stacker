@@ -1,9 +1,9 @@
 use super::model::LeftoverKind;
 use super::scan::{norm, scan_with, why_skipped, Env, ORPHAN_KEY};
 use super::settings::Settings;
-use crate::space_analysis::protection::Protection;
 use crate::sessions::catalog::tests_support::session;
 use crate::sessions::model::{Agent, ProjectRef, Session};
+use crate::space_analysis::protection::Protection;
 use base64ct::Encoding;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -92,7 +92,11 @@ fn rust_project(root: &Path, built: u64) -> PathBuf {
 }
 
 fn shared<'a>(scan: &'a super::model::Scan, key: &str) -> &'a super::model::SharedSpace {
-    scan.report.shared.iter().find(|p| p.key == norm(Path::new(key))).expect("shared card")
+    scan.report
+        .shared
+        .iter()
+        .find(|p| p.key == norm(Path::new(key)))
+        .expect("shared card")
 }
 
 fn kinds(scan: &super::model::Scan, key: &str) -> Vec<(LeftoverKind, bool)> {
@@ -300,7 +304,10 @@ fn old_sessions_give_up_scratch_folders_and_checkpoints() {
         .unwrap();
     assert_eq!(checkpoints.bytes, 3 * MB as u64);
     let young = session_card(&scan, fresh);
-    assert!(young.items.iter().all(|i| !i.recommended), "a recent session keeps its own");
+    assert!(
+        young.items.iter().all(|i| !i.recommended),
+        "a recent session keeps its own"
+    );
     let orphan = scan
         .report
         .shared
@@ -344,7 +351,10 @@ fn screenshots_are_offered_only_when_slimming_is_on() {
     let scan = scan_with(&[s], &on, &m.env);
     let card = session_card(&scan, "a");
     assert_eq!(
-        card.items.iter().map(|i| (i.kind, i.recommended)).collect::<Vec<_>>(),
+        card.items
+            .iter()
+            .map(|i| (i.kind, i.recommended))
+            .collect::<Vec<_>>(),
         vec![(LeftoverKind::Images, true)]
     );
     let item = &card.items[0];
@@ -427,7 +437,10 @@ fn a_build_folder_counts_once_with_its_parts() {
     let project = rust_project(&m.root, NOW - DAY);
     let sessions = vec![work(Agent::Claude, "a", &project, NOW - 7200)];
     let scan = scan_with(&sessions, &Settings::default(), &m.env);
-    assert_eq!(scan.report.shared_total, TARGET, "the parts are not added again");
+    assert_eq!(
+        scan.report.shared_total, TARGET,
+        "the parts are not added again"
+    );
     let ids: Vec<String> = scan.report.shared[0]
         .items
         .iter()
@@ -446,9 +459,19 @@ fn a_project_used_by_two_sessions_is_one_card_naming_both() {
     let b = work(Agent::Codex, "codex:b", &project, NOW - 30 * DAY);
     let scan = scan_with(&[a, b], &Settings::default(), &m.env);
     let card = shared(&scan, &project.to_string_lossy());
-    assert_eq!(card.sessions, vec!["claude:a".to_string(), "codex:b".to_string()]);
+    assert_eq!(
+        card.sessions,
+        vec!["claude:a".to_string(), "codex:b".to_string()]
+    );
     assert_eq!(scan.report.shared.len(), 1);
-    assert_eq!(scan.report.shared_total, card.items.iter().filter(|i| !matches!(i.kind, LeftoverKind::Stale | LeftoverKind::Incremental)).map(|i| i.bytes).sum::<u64>());
+    assert_eq!(
+        scan.report.shared_total,
+        card.items
+            .iter()
+            .filter(|i| !matches!(i.kind, LeftoverKind::Stale | LeftoverKind::Incremental))
+            .map(|i| i.bytes)
+            .sum::<u64>()
+    );
 }
 
 #[test]
@@ -459,24 +482,39 @@ fn a_session_at_work_blocks_its_projects_items() {
     let scan = scan_with(&[busy], &Settings::default(), &m.env);
     let card = shared(&scan, &project.to_string_lossy());
     assert!(card.in_use);
-    assert!(card.items.iter().all(|i| i.blocked.as_deref() == Some(super::scan::BLOCK_PROJECT_IN_USE) && !i.recommended));
+    assert!(card.items.iter().all(|i| i.blocked.as_deref()
+        == Some(super::scan::BLOCK_PROJECT_IN_USE)
+        && !i.recommended));
 }
 
 #[test]
 fn a_protected_build_folder_is_listed_locked() {
     let mut m = machine();
     let project = rust_project(&m.root, NOW - 20 * DAY);
-    m.env.protection = crate::space_analysis::protection::Protection::from_list(&crate::space_analysis::protection::ProtectionList {
-        rules: vec![crate::space_analysis::protection::Rule {
-            kind: crate::space_analysis::protection::RuleKind::Path,
-            value: project.join("target").to_string_lossy().into_owned(),
-            note: None,
-            added_at: 0,
-        }],
-    });
-    let scan = scan_with(&[work(Agent::Claude, "claude:a", &project, NOW - 20 * DAY)], &Settings::default(), &m.env);
-    let target = shared(&scan, &project.to_string_lossy()).items.iter().find(|i| i.kind == LeftoverKind::Build).unwrap();
-    assert_eq!(target.blocked.as_deref(), Some(crate::space_analysis::protection::REASON_PROTECTED));
+    m.env.protection = crate::space_analysis::protection::Protection::from_list(
+        &crate::space_analysis::protection::ProtectionList {
+            rules: vec![crate::space_analysis::protection::Rule {
+                kind: crate::space_analysis::protection::RuleKind::Path,
+                value: project.join("target").to_string_lossy().into_owned(),
+                note: None,
+                added_at: 0,
+            }],
+        },
+    );
+    let scan = scan_with(
+        &[work(Agent::Claude, "claude:a", &project, NOW - 20 * DAY)],
+        &Settings::default(),
+        &m.env,
+    );
+    let target = shared(&scan, &project.to_string_lossy())
+        .items
+        .iter()
+        .find(|i| i.kind == LeftoverKind::Build)
+        .unwrap();
+    assert_eq!(
+        target.blocked.as_deref(),
+        Some(crate::space_analysis::protection::REASON_PROTECTED)
+    );
     assert!(!target.recommended);
 }
 
@@ -486,17 +524,31 @@ fn only_releases_older_than_the_newest_three_are_offered_and_never_ticked() {
     let project = m.root.join("projects").join("shipper");
     write(&project.join("package.json"), 10, NOW - 20 * DAY);
     for v in ["v0.1.0", "v0.2.0", "v0.3.0", "v0.4.0", "v0.5.0"] {
-        write(&project.join("release").join(v).join("setup.exe"), 2 * MB, NOW - 20 * DAY);
+        write(
+            &project.join("release").join(v).join("setup.exe"),
+            2 * MB,
+            NOW - 20 * DAY,
+        );
     }
-    let scan = scan_with(&[work(Agent::Codex, "codex:s", &project, NOW - 20 * DAY)], &Settings::default(), &m.env);
-    let releases: Vec<&str> = shared(&scan, &project.to_string_lossy()).items.iter()
+    let scan = scan_with(
+        &[work(Agent::Codex, "codex:s", &project, NOW - 20 * DAY)],
+        &Settings::default(),
+        &m.env,
+    );
+    let releases: Vec<&str> = shared(&scan, &project.to_string_lossy())
+        .items
+        .iter()
         .filter(|i| i.kind == LeftoverKind::Releases)
         .map(|i| i.path.rsplit(['\\', '/']).next().unwrap())
         .collect();
     let mut sorted = releases.clone();
     sorted.sort();
     assert_eq!(sorted, vec!["v0.1.0", "v0.2.0"]);
-    assert!(shared(&scan, &project.to_string_lossy()).items.iter().filter(|i| i.kind == LeftoverKind::Releases).all(|i| !i.recommended));
+    assert!(shared(&scan, &project.to_string_lossy())
+        .items
+        .iter()
+        .filter(|i| i.kind == LeftoverKind::Releases)
+        .all(|i| !i.recommended));
 }
 
 #[test]
@@ -505,10 +557,20 @@ fn a_release_folder_without_a_version_is_never_offered() {
     let project = m.root.join("projects").join("shipper2");
     write(&project.join("package.json"), 10, NOW - 20 * DAY);
     for v in ["v0.1.0", "v0.2.0", "v0.3.0", "v0.4.0", "v0.5.0", "nightly"] {
-        write(&project.join("release").join(v).join("setup.exe"), 2 * MB, NOW - 20 * DAY);
+        write(
+            &project.join("release").join(v).join("setup.exe"),
+            2 * MB,
+            NOW - 20 * DAY,
+        );
     }
-    let scan = scan_with(&[work(Agent::Codex, "codex:s", &project, NOW - 20 * DAY)], &Settings::default(), &m.env);
-    let offered: Vec<String> = shared(&scan, &project.to_string_lossy()).items.iter()
+    let scan = scan_with(
+        &[work(Agent::Codex, "codex:s", &project, NOW - 20 * DAY)],
+        &Settings::default(),
+        &m.env,
+    );
+    let offered: Vec<String> = shared(&scan, &project.to_string_lossy())
+        .items
+        .iter()
         .filter(|i| i.kind == LeftoverKind::Releases)
         .map(|i| i.path.rsplit(['\\', '/']).next().unwrap().to_string())
         .collect();
@@ -517,28 +579,62 @@ fn a_release_folder_without_a_version_is_never_offered() {
 
 #[test]
 fn a_volume_root_is_read_from_the_path_prefix() {
-    assert_eq!(super::scan::volume_root(Path::new(r"C:\Users\x\file-history")), r"C:\");
-    assert_eq!(super::scan::volume_root(Path::new(r"\\?\D:\data\x")), r"D:\");
-    assert_eq!(super::scan::volume_root(Path::new(r"\\?\UNC\srv\share\a\b")), r"\\srv\share\");
-    assert_eq!(super::scan::volume_root(Path::new(r"\\srv\share")), r"\\srv\share\");
+    assert_eq!(
+        super::scan::volume_root(Path::new(r"C:\Users\x\file-history")),
+        r"C:\"
+    );
+    assert_eq!(
+        super::scan::volume_root(Path::new(r"\\?\D:\data\x")),
+        r"D:\"
+    );
+    assert_eq!(
+        super::scan::volume_root(Path::new(r"\\?\UNC\srv\share\a\b")),
+        r"\\srv\share\"
+    );
+    assert_eq!(
+        super::scan::volume_root(Path::new(r"\\srv\share")),
+        r"\\srv\share\"
+    );
 }
 
 fn session_card<'a>(scan: &'a super::model::Scan, id: &str) -> &'a super::model::SessionSpace {
-    scan.report.sessions.iter().find(|s| s.id == id).expect("session card")
+    scan.report
+        .sessions
+        .iter()
+        .find(|s| s.id == id)
+        .expect("session card")
 }
 
 #[test]
 fn a_claude_session_owns_its_record_temp_and_checkpoints() {
     let m = machine();
     let project = rust_project(&m.root, NOW - 40 * DAY);
-    let transcript = m.root.join("claude").join("projects").join("p").join("aaaaaaaa-0000-0000-0000-000000000001.jsonl");
+    let transcript = m
+        .root
+        .join("claude")
+        .join("projects")
+        .join("p")
+        .join("aaaaaaaa-0000-0000-0000-000000000001.jsonl");
     write(&transcript, 3 * MB, NOW - 40 * DAY);
-    let mut s = work(Agent::Claude, "claude:aaaaaaaa-0000-0000-0000-000000000001", &project, NOW - 40 * DAY);
+    let mut s = work(
+        Agent::Claude,
+        "claude:aaaaaaaa-0000-0000-0000-000000000001",
+        &project,
+        NOW - 40 * DAY,
+    );
     s.native_id = "aaaaaaaa-0000-0000-0000-000000000001".into();
     s.path = transcript.to_string_lossy().into_owned();
     s.bytes = 3 * MB as u64;
-    write(&m.env.temp_claude.join("p").join(&s.native_id).join("x.bin"), 2 * MB, NOW - 40 * DAY);
-    write(&m.env.file_history.join(&s.native_id).join("snap"), 2 * MB, NOW - 40 * DAY);
+    write(
+        &m.env.temp_claude.join("p").join(&s.native_id).join("x.bin"),
+        2 * MB,
+        NOW - 40 * DAY,
+    );
+    write(
+        &m.env.file_history.join(&s.native_id).join("snap"),
+        2 * MB,
+        NOW - 40 * DAY,
+    );
     let scan = scan_with(&[s], &Settings::default(), &m.env);
     let card = session_card(&scan, "claude:aaaaaaaa-0000-0000-0000-000000000001");
     assert_eq!(card.record_bytes, 3 * MB as u64);
@@ -551,10 +647,23 @@ fn a_claude_session_owns_its_record_temp_and_checkpoints() {
 #[test]
 fn an_antigravity_session_is_shown_but_offers_nothing_to_clean() {
     let m = machine();
-    let db = m.root.join("antigravity").join("conversations").join("g1.db");
+    let db = m
+        .root
+        .join("antigravity")
+        .join("conversations")
+        .join("g1.db");
     write(&db, 2 * MB, NOW - 40 * DAY);
-    write(&m.env.brain.join("g1").join("scratch").join("a.txt"), 2 * MB, NOW - 40 * DAY);
-    let mut s = work(Agent::Antigravity, "antigravity:g1", &m.root.join("nowhere"), NOW - 40 * DAY);
+    write(
+        &m.env.brain.join("g1").join("scratch").join("a.txt"),
+        2 * MB,
+        NOW - 40 * DAY,
+    );
+    let mut s = work(
+        Agent::Antigravity,
+        "antigravity:g1",
+        &m.root.join("nowhere"),
+        NOW - 40 * DAY,
+    );
     s.native_id = "g1".into();
     s.path = db.to_string_lossy().into_owned();
     s.bytes = 2 * MB as u64;
@@ -574,7 +683,12 @@ fn own_total_counts_records_and_brains_once() {
     b.bytes = 7;
     let scan = scan_with(&[a, b], &Settings::default(), &m.env);
     assert_eq!(scan.report.own_total, 12);
-    let codex = scan.report.agents.iter().find(|t| t.agent == Agent::Codex).unwrap();
+    let codex = scan
+        .report
+        .agents
+        .iter()
+        .find(|t| t.agent == Agent::Codex)
+        .unwrap();
     assert_eq!((codex.sessions, codex.bytes), (2, 12));
 }
 
@@ -595,13 +709,25 @@ fn a_session_at_work_cannot_be_cleaned() {
 fn a_session_at_work_blocks_its_own_items() {
     let m = machine();
     let project = rust_project(&m.root, NOW);
-    let mut s = work(Agent::Claude, "claude:aaaaaaaa-0000-0000-0000-000000000002", &project, NOW - 30);
+    let mut s = work(
+        Agent::Claude,
+        "claude:aaaaaaaa-0000-0000-0000-000000000002",
+        &project,
+        NOW - 30,
+    );
     s.native_id = "aaaaaaaa-0000-0000-0000-000000000002".into();
-    write(&m.env.file_history.join(&s.native_id).join("snap"), 2 * MB, NOW - 30);
+    write(
+        &m.env.file_history.join(&s.native_id).join("snap"),
+        2 * MB,
+        NOW - 30,
+    );
     let scan = scan_with(&[s], &Settings::default(), &m.env);
     let card = session_card(&scan, "claude:aaaaaaaa-0000-0000-0000-000000000002");
     assert!(!card.items.is_empty());
-    assert!(card.items.iter().all(|i| i.blocked.is_some() && !i.recommended));
+    assert!(card
+        .items
+        .iter()
+        .all(|i| i.blocked.is_some() && !i.recommended));
 }
 
 #[test]
@@ -620,12 +746,21 @@ fn an_automation_sessions_scratch_folder_is_still_an_orphan() {
     let m = machine();
     let project = rust_project(&m.root, NOW - 40 * DAY);
     let id = "77777777-2222-3333-4444-555555555555";
-    write(&m.env.temp_claude.join("p").join(id).join("a.txt"), 2 * MB, NOW - 40 * DAY);
+    write(
+        &m.env.temp_claude.join("p").join(id).join("a.txt"),
+        2 * MB,
+        NOW - 40 * DAY,
+    );
     let mut s = work(Agent::Claude, "claude:auto", &project, NOW - 40 * DAY);
     s.native_id = id.into();
     s.client = crate::sessions::model::ClientTag::Automation;
     let scan = scan_with(&[s], &Settings::default(), &m.env);
-    let orphan = scan.report.shared.iter().find(|p| p.key == ORPHAN_KEY).unwrap();
+    let orphan = scan
+        .report
+        .shared
+        .iter()
+        .find(|p| p.key == ORPHAN_KEY)
+        .unwrap();
     assert_eq!(orphan.items[0].bytes, 2 * MB as u64);
 }
 
@@ -634,8 +769,17 @@ fn an_item_protected_after_the_preview_is_not_deleted() {
     use crate::space_analysis::protection::{ProtectionList, Rule, RuleKind, REASON_PROTECTED};
     let m = machine();
     let project = rust_project(&m.root, NOW - 20 * DAY);
-    let scan = scan_with(&[work(Agent::Claude, "claude:a", &project, NOW - 20 * DAY)], &Settings::default(), &m.env);
-    let item = shared(&scan, &project.to_string_lossy()).items.iter().find(|i| i.kind == LeftoverKind::Build).unwrap().clone();
+    let scan = scan_with(
+        &[work(Agent::Claude, "claude:a", &project, NOW - 20 * DAY)],
+        &Settings::default(),
+        &m.env,
+    );
+    let item = shared(&scan, &project.to_string_lossy())
+        .items
+        .iter()
+        .find(|i| i.kind == LeftoverKind::Build)
+        .unwrap()
+        .clone();
     let op = scan.operations.get(&item.id).unwrap().clone();
     let target = op.paths[0].clone();
     let protection = Protection::from_list(&ProtectionList {
@@ -661,7 +805,10 @@ fn image_sizes_of_a_compressed_record_never_exceed_the_file() {
     assert_eq!(super::scan::on_disk(&zst, 4_000_000, 8_000), (size, size));
     let plain = dir.path().join("r.jsonl");
     fs::write(&plain, "x").unwrap();
-    assert_eq!(super::scan::on_disk(&plain, 4_000_000, 8_000), (4_000_000, 8_000));
+    assert_eq!(
+        super::scan::on_disk(&plain, 4_000_000, 8_000),
+        (4_000_000, 8_000)
+    );
     fs::write(&zst, vec![0u8; 1000]).unwrap();
     assert_eq!(super::scan::on_disk(&zst, 400, 40), (300, 30));
 }
@@ -697,7 +844,11 @@ fn the_desktop_and_downloads_themselves_are_not_projects() {
     let home = m.root.join("home");
     write(&home.join("Desktop").join("package.json"), 10, NOW);
     write(&home.join("Downloads").join("package.json"), 10, NOW);
-    write(&home.join("Desktop").join("real").join("package.json"), 10, NOW);
+    write(
+        &home.join("Desktop").join("real").join("package.json"),
+        10,
+        NOW,
+    );
     assert_eq!(
         why_skipped(&home.join("Desktop"), &m.env),
         Some("是桌面或下载文件夹")
@@ -706,7 +857,10 @@ fn the_desktop_and_downloads_themselves_are_not_projects() {
         why_skipped(&home.join("Downloads"), &m.env),
         Some("是桌面或下载文件夹")
     );
-    assert_eq!(why_skipped(&home.join("Desktop").join("real"), &m.env), None);
+    assert_eq!(
+        why_skipped(&home.join("Desktop").join("real"), &m.env),
+        None
+    );
     let stray = super::links::project_of(&home.join("Downloads").join("setup.exe"), &m.env);
     assert_eq!(stray, None);
 }
