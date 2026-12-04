@@ -10,6 +10,7 @@ use crate::space_analysis::known::{
     forget_known, scan_known_candidates, scan_known_recent, CleanupKind,
 };
 use crate::space_analysis::model::KnownSpaceItem;
+use crate::space_analysis::protection::{self, Protection};
 use crate::space_analysis::walker::CancellationToken;
 use serde::Serialize;
 
@@ -175,8 +176,18 @@ fn fresh_known_paths() -> Result<HashMap<String, FreshKnownPath>, String> {
         .collect())
 }
 
+/// The paths the protection list leaves free. The page already locks protected rows, and the
+/// overview's one-click cleanups never show them, so they are dropped without an error.
+fn unprotected(paths: Vec<String>, protection: &Protection) -> Vec<String> {
+    paths
+        .into_iter()
+        .filter(|path| !protection.is_protected(Path::new(path)))
+        .collect()
+}
+
 // Delete only paths found by a fresh rule lookup; caller-provided item metadata is irrelevant.
-fn delete_known_paths(paths: Vec<String>) -> Result<u64, String> {
+fn delete_known_paths(paths: Vec<String>, protection: &Protection) -> Result<u64, String> {
+    let paths = unprotected(paths, protection);
     let known = fresh_known_paths()?;
     forget_known();
     let mut freed = 0u64;
@@ -217,9 +228,12 @@ fn delete_known_paths(paths: Vec<String>) -> Result<u64, String> {
 /// 异步：多 GB 删除放后台线程，避免阻塞主线程让界面卡死。
 #[tauri::command]
 pub async fn cleanup_delete(paths: Vec<String>) -> Result<u64, String> {
-    tauri::async_runtime::spawn_blocking(move || delete_known_paths(paths))
-        .await
-        .map_err(|error| error.to_string())?
+    tauri::async_runtime::spawn_blocking(move || {
+        let protection = protection::current()?;
+        delete_known_paths(paths, &protection)
+    })
+    .await
+    .map_err(|error| error.to_string())?
 }
 
 /// 一键清理所有「可安全清理」缓存：重新扫描并在删除前再次验证候选路径。
@@ -233,7 +247,8 @@ pub async fn cleanup_delete_safe() -> Result<u64, String> {
             .filter(|item| item.safety == "safe")
             .map(|item| item.path)
             .collect();
-        delete_known_paths(paths)
+        let protection = protection::current()?;
+        delete_known_paths(paths, &protection)
     })
     .await
     .map_err(|error| error.to_string())?
@@ -255,7 +270,8 @@ pub async fn cleanup_delete_category(category: String) -> Result<u64, String> {
             .filter(|item| legacy_category(item) == category)
             .map(|item| item.path)
             .collect();
-        delete_known_paths(paths)
+        let protection = protection::current()?;
+        delete_known_paths(paths, &protection)
     })
     .await
     .map_err(|error| error.to_string())?
@@ -324,6 +340,9 @@ pub async fn cleanup_delete_aged(path: String, days: u64) -> Result<u64, String>
 }
 
 fn delete_aged(path: String, days: u64) -> Result<u64, String> {
+    if protection::current()?.is_protected(Path::new(&path)) {
+        return Err(format!("该路径在保护名单里：{path}"));
+    }
     if !is_known(&path)? {
         return Err(format!("未知路径：{path}"));
     }
@@ -364,4 +383,27 @@ fn delete_aged(path: String, days: u64) -> Result<u64, String> {
         }
     }
     Ok(freed)
+}
+
+#[cfg(test)]
+mod protection_tests {
+    use super::*;
+    use crate::space_analysis::protection::{ProtectionList, Rule, RuleKind};
+
+    #[test]
+    fn protected_paths_are_dropped_before_deleting() {
+        let protection = Protection::from_list(&ProtectionList {
+            rules: vec![Rule {
+                kind: RuleKind::Path,
+                value: r"C:\cache\cargo".into(),
+                note: None,
+                added_at: 0,
+            }],
+        });
+        let kept = unprotected(
+            vec![r"C:\cache\cargo".into(), r"C:\cache\npm".into()],
+            &protection,
+        );
+        assert_eq!(kept, vec![r"C:\cache\npm".to_string()]);
+    }
 }
