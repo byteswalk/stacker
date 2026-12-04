@@ -12,6 +12,7 @@ import {
 } from "../targetStore";
 import type { ScanRequest } from "../types";
 import { CleanupHistory } from "./CleanupHistory";
+import { ProtectionModal } from "./ProtectionModal";
 import { LowSpaceAuto } from "./LowSpaceAuto";
 import { IS_MAC } from "../../../platform";
 import {
@@ -41,6 +42,7 @@ export function ScanLauncher({ disabled = false }: { disabled?: boolean }) {
   const [commonDirectories, setCommonDirectories] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
+  const [protectionOpen, setProtectionOpen] = useState(false);
   const [directorySelectorOpen, setDirectorySelectorOpen] = useState(false);
   const [directoryTargets, setDirectoryTargets] = useState<string[]>([]);
   const [elevated, setElevated] = useState(false);
@@ -166,6 +168,10 @@ export function ScanLauncher({ disabled = false }: { disabled?: boolean }) {
             <i className="ti ti-history" aria-hidden="true" />
             {tr("清理记录")}
           </button>
+          <button className="gh" title={tr("设置手动清理和自动清理都不会删除的文件夹和缓存类别")} onClick={() => setProtectionOpen(true)}>
+            <i className="ti ti-shield-lock" aria-hidden="true" />
+            {tr("保护名单")}
+          </button>
         </div>
         <DiskOverview disabled={controlsDisabled} scanning={scanning} onScan={(root) => launch({ mode: "directories", targets: [root] })} />
         <LowSpaceAuto />
@@ -183,6 +189,7 @@ export function ScanLauncher({ disabled = false }: { disabled?: boolean }) {
       </section>
 
       {historyOpen && <CleanupHistory onClose={() => setHistoryOpen(false)} />}
+      {protectionOpen && <ProtectionModal onClose={() => setProtectionOpen(false)} />}
 
       {directorySelectorOpen && (
         <Modal

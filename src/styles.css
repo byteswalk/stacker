@@ -1795,3 +1795,17 @@ button{ font-family:inherit; }
 .a .compress-line .good{ color:var(--green); }
 .a .compress-line .mut{ color:var(--mut); }
 .a .compress-total{ text-align:right; font-size:12.5px; font-weight:600; padding:4px 10px 0; }
+/* Protection list */
+.a .protection-actions{ display:flex; gap:8px; align-items:center; flex-wrap:wrap; margin-bottom:12px; }
+.a .protection-list{ display:flex; flex-direction:column; gap:6px; max-height:50vh; overflow:auto; }
+.a .protection-row{ display:flex; align-items:center; gap:10px; padding:8px 15px; border:1px solid var(--line); border-radius:8px; background:var(--card); }
+.a .protection-row > i{ color:var(--acc); font-size:16px; }
+.a .protection-copy{ flex:1; min-width:0; display:flex; flex-direction:column; gap:2px; }
+.a .protection-copy strong, .a .protection-copy span{ overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.a .protection-copy strong{ font-size:12.5px; }
+.a .protection-copy span{ font-size:11px; color:var(--mut); }
+.a .protection-copy .warn{ color:var(--amber); font-style:normal; }
+.a .space-cleanup-row{ grid-template-columns:20px 36px minmax(0,1fr) 112px 28px 28px 28px; }
+@media(max-width:760px){ .a .space-cleanup-row{ grid-template-columns:20px 36px minmax(0,1fr) 28px 28px 28px; } }
+.a .space-safety-legend{ display:flex; flex-wrap:wrap; gap:14px; font-size:11.5px; color:var(--mut); margin:4px 0 10px; }
+.a .space-safety-legend > span{ display:inline-flex; align-items:center; gap:6px; cursor:help; }
