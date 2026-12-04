@@ -299,6 +299,7 @@ pub fn run() {
             sessions::commands::footprint_execute,
             sessions::commands::footprint_job,
             sessions::leftovers::leftovers_scan,
+            sessions::leftovers::leftovers_ai_review,
             sessions::leftovers::leftovers_preview,
             sessions::leftovers::leftovers_execute,
             sessions::leftovers::leftovers_job,

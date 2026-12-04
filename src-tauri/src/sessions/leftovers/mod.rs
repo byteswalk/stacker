@@ -2,6 +2,7 @@
 //! scratch folders cost no tokens to make again, so they go; the conversation itself stays,
 //! at most without its screenshots.
 
+pub mod ai;
 pub mod auto;
 pub mod clean;
 pub mod image_cache;
@@ -17,6 +18,11 @@ mod tests;
 #[tauri::command]
 pub async fn leftovers_scan(refresh: bool) -> Result<model::SpaceReport, String> {
     crate::sessions::commands::blocking(move || Ok(scan::cached(refresh)?.report.clone())).await
+}
+
+#[tauri::command]
+pub async fn leftovers_ai_review(ids: Vec<String>) -> Result<Vec<ai::AiVerdict>, String> {
+    crate::sessions::commands::blocking(move || ai::review(&*scan::cached(false)?, &ids)).await
 }
 
 #[tauri::command]
