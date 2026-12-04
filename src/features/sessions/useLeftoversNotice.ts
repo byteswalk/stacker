@@ -13,7 +13,7 @@ export function useLeftoversNotice() {
     let disposed = false;
     void listen<number>("leftovers-auto-cleaned", (event) => {
       if (disposed || !event.payload) return;
-      toast(tr("已自动清理会话残留，释放 {size}。").replace("{size}", bytes(event.payload)), "ok");
+      toast(tr("已自动清理会话空间，释放 {size}。").replace("{size}", bytes(event.payload)), "ok");
     }).then((unlisten) => { if (disposed) unlisten(); else stop = unlisten; });
     return () => { disposed = true; stop?.(); };
   }, [toast, tr]);

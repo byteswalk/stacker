@@ -41,7 +41,7 @@ export function LeftoversDialog({ ids, onClose, report }: { ids: string[]; onClo
     try { setJob(await executeLeftovers(preview.token)); } catch (e) { setError(errorMessage(e)); }
   }
 
-  const slimming = !!preview?.items.some((i) => i.kind === "images");
+  const compressing = !!preview?.items.some((i) => i.kind === "images");
   const footer = job
     ? <button className="pr sm" disabled={active} onClick={() => onClose(true)}>{t("完成")}</button>
     : <>
@@ -49,7 +49,7 @@ export function LeftoversDialog({ ids, onClose, report }: { ids: string[]; onClo
       <button className="pr sm danger" disabled={!preview?.items.length} onClick={() => void confirm()}><i className="ti ti-trash" />{t("清理")} {preview ? bytes(preview.bytes) : ""}</button>
     </>;
 
-  return <Modal wide title={t("清理会话残留")} icon="ti-trash" onClose={active ? undefined : () => onClose(!!job)} footer={footer}>
+  return <Modal wide title={t("清理会话空间")} icon="ti-trash" onClose={active ? undefined : () => onClose(!!job)} footer={footer}>
     <div className="session-delete">
       {!job ? <>
         {!preview && !error && <p className="session-note"><i className="ti ti-loader spin" /> {t("正在核对所选项…")}</p>}
@@ -64,7 +64,7 @@ export function LeftoversDialog({ ids, onClose, report }: { ids: string[]; onClo
             {preview.blocked.map((i) => <div key={i.id}><span>{t(i.label)}</span><small>{t(errorMessage(i.blocked ?? ""))}</small></div>)}
           </div>}
           <p className="session-note">{t("编译产物、依赖和临时目录会永久删除，需要时重新编译或安装即可恢复。清理前会重新查找一遍，大小变了或有程序在用就停下。")}</p>
-          {slimming && <p className="session-note">{t("截图瘦身会改写会话记录：截图换成 1 像素小图，文字全部保留；客户端正在写的记录会跳过。")}</p>}
+          {compressing && <p className="session-note">{t("截图压缩会改写会话记录：截图缩小到模型实际接收的尺寸，格式不变、文字全部保留；客户端正在写的记录会跳过。")}</p>}
         </>}
       </> : <>
         <p className="session-impact"><b>{t(STATE[job.state] ?? job.state)}</b> · {job.done} / {job.total} · {t("已释放")} {bytes(job.freed)}</p>

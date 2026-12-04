@@ -3742,6 +3742,7 @@ export const GENERATED_EN: Record<string, string> = {
   "存档后删除": "Archive, then delete",
   "天没用": "d idle",
   "扫描于": "Scanned at",
+  "空间": "Space",
   "共用空间": "Shared space",
   "会话自己": "Session's own",
   "截图占": "Screenshots take",
