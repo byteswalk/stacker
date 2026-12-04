@@ -482,6 +482,15 @@ fn select_rows(
 }
 
 /// Where a Codex rollout lives under the Codex folder: as it is there, or by the date in its name.
+/// Where a rollout lands on the target machine: a compressed one is packed as plain `.jsonl`.
+fn packed_rollout_relative(path: &Path, root: &Path) -> String {
+    let rel = rollout_relative(path, root);
+    match rel.strip_suffix(".zst") {
+        Some(plain) if super::rollout::is_zst(path) => plain.to_string(),
+        _ => rel,
+    }
+}
+
 fn rollout_relative(path: &Path, root: &Path) -> String {
     if let Some(rel) = relative(path, root) {
         return rel;
@@ -535,7 +544,12 @@ impl<W: Write + std::io::Seek> Packer<W> {
             .large_file(true)
     }
     fn file(&mut self, entry: &str, source: &Path) -> Result<(), String> {
-        let mut input = File::open(source).map_err(|e| format!("{}：{e}", source.display()))?;
+        // A compressed Codex rollout is packed as the plain text the thread row names.
+        let mut input: Box<dyn std::io::Read> = if super::rollout::is_zst(source) {
+            Box::new(super::rollout::open(source).map_err(|e| format!("{}：{e}", source.display()))?)
+        } else {
+            Box::new(File::open(source).map_err(|e| format!("{}：{e}", source.display()))?)
+        };
         self.zip
             .start_file(entry, Self::options())
             .map_err(|e| e.to_string())?;
@@ -615,7 +629,7 @@ pub fn export(
                     rollouts.push(PathBuf::from(&child.path));
                 }
                 for path in rollouts.iter().filter(|p| p.is_file()) {
-                    let rel = rollout_relative(path, &codex_root);
+                    let rel = packed_rollout_relative(path, &codex_root);
                     let entry = format!("sessions/codex/{id}/{rel}");
                     packer.file(&entry, path)?;
                     files.push(PackedFile {
@@ -1411,6 +1425,32 @@ pub fn import(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_compressed_rollout_is_packed_as_plain_jsonl() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join(".codex");
+        let folder = root.join("sessions/2026/01/02");
+        std::fs::create_dir_all(&folder).unwrap();
+        let path = folder.join("rollout-2026-01-02T00-00-00-abc.jsonl.zst");
+        let text = "{\"a\":1}
+{\"b\":2}
+";
+        std::fs::write(&path, zstd::encode_all(text.as_bytes(), 3).unwrap()).unwrap();
+        let rel = packed_rollout_relative(&path, &root);
+        assert!(rel.ends_with(".jsonl"), "{rel}");
+        let mut packer = Packer {
+            zip: zip::ZipWriter::new(std::io::Cursor::new(Vec::new())),
+            count: 0,
+        };
+        packer.file(&format!("sessions/codex/abc/{rel}"), &path).unwrap();
+        let mut zip = zip::ZipArchive::new(packer.zip.finish().unwrap()).unwrap();
+        let mut entry = zip.by_index(0).unwrap();
+        assert!(entry.name().unwrap().ends_with(".jsonl"));
+        let mut got = String::new();
+        std::io::Read::read_to_string(&mut entry, &mut got).unwrap();
+        assert_eq!(got, text);
+    }
 
     #[test]
     fn a_package_session_id_must_be_one_plain_name() {
