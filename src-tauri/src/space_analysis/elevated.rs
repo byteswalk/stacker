@@ -572,7 +572,14 @@ mod tests {
         let node_id = index.children(&root_node.node_id, 0, 10).unwrap().items[0]
             .node_id
             .clone();
-        let plan = build_deep_plan_record(&index, "scan-1", "plan-1".into(), &[node_id]).unwrap();
+        let plan = build_deep_plan_record(
+            &index,
+            "scan-1",
+            "plan-1".into(),
+            &[node_id],
+            &Default::default(),
+        )
+        .unwrap();
         ElevatedRequest {
             version: REQUEST_VERSION,
             token: "test-token".into(),

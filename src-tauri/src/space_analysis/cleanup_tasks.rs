@@ -415,6 +415,16 @@ where
             reason_key: None,
         };
 
+        if stored.protection.is_protected(Path::new(&plan_item.path)) {
+            result.state = CleanupItemState::Skipped;
+            result.reason_key = Some(super::protection::REASON_PROTECTED.into());
+            items.push(result);
+            if let Some(item) = items.last() {
+                item_completed(item, index + 1, total_released);
+            }
+            continue;
+        }
+
         let Some(validation) = stored.validation.get(&plan_item.node_id) else {
             result.state = CleanupItemState::Skipped;
             result.reason_key = Some(REASON_CLASSIFICATION_CHANGED.into());
@@ -936,7 +946,14 @@ mod tests {
             .filter(|item| artifact_names.contains(&item.name.as_str()))
             .map(|item| item.node_id.clone())
             .collect::<Vec<_>>();
-        build_deep_plan_record(&result, "scan-1", "plan-1".into(), &node_ids).unwrap()
+        build_deep_plan_record(
+            &result,
+            "scan-1",
+            "plan-1".into(),
+            &node_ids,
+            &Default::default(),
+        )
+        .unwrap()
     }
 
     #[test]
@@ -1225,7 +1242,9 @@ mod tests {
             .into_iter()
             .map(|item| item.node_id)
             .collect::<Vec<_>>();
-        let plan = build_deep_plan_record(&index, "scan-1", "plan-1".into(), &ids).unwrap();
+        let plan =
+            build_deep_plan_record(&index, "scan-1", "plan-1".into(), &ids, &Default::default())
+                .unwrap();
         fs::remove_dir_all(root.path().join("build")).unwrap();
         fs::create_dir(root.path().join("build")).unwrap();
         fs::write(root.path().join("build/keep.bin"), b"keep").unwrap();
@@ -1270,7 +1289,9 @@ mod tests {
             .into_iter()
             .map(|item| item.node_id)
             .collect::<Vec<_>>();
-        let plan = build_deep_plan_record(&index, "scan-1", "plan-1".into(), &ids).unwrap();
+        let plan =
+            build_deep_plan_record(&index, "scan-1", "plan-1".into(), &ids, &Default::default())
+                .unwrap();
         let token = CancellationToken::default();
         let cancel = token.clone();
         let result = execute_plan("cleanup-1", plan, &token, move |_, completed, _| {
@@ -1283,6 +1304,37 @@ mod tests {
         assert_eq!(result.items[0].state, CleanupItemState::Completed);
         assert_eq!(result.items[1].state, CleanupItemState::Cancelled);
         assert!(root.path().join("build").exists() || root.path().join(".gradle").exists());
+    }
+
+    #[test]
+    fn a_protected_item_is_skipped_even_when_the_plan_predates_the_protection() {
+        use crate::space_analysis::protection::{
+            Protection, ProtectionList, Rule, RuleKind, REASON_PROTECTED,
+        };
+        let temp = tempfile::tempdir().unwrap();
+        let mut plan = rust_plan(temp.path(), &["target"]);
+        plan.protection = Protection::from_list(&ProtectionList {
+            rules: vec![Rule {
+                kind: RuleKind::Path,
+                value: temp.path().join("target").to_string_lossy().into_owned(),
+                note: None,
+                added_at: 0,
+            }],
+        });
+
+        let result = execute_plan(
+            "cleanup-1",
+            plan,
+            &CancellationToken::default(),
+            |_, _, _| {},
+        );
+
+        assert_eq!(result.items[0].state, CleanupItemState::Skipped);
+        assert_eq!(
+            result.items[0].reason_key.as_deref(),
+            Some(REASON_PROTECTED)
+        );
+        assert!(temp.path().join("target").exists());
     }
 
     #[test]

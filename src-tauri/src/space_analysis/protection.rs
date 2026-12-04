@@ -52,11 +52,10 @@ fn file() -> PathBuf {
 
 pub fn load_from(path: &Path) -> Result<ProtectionList, String> {
     match std::fs::read(path) {
-        Ok(bytes) => serde_json::from_slice(&bytes)
-            .map_err(|error| format!("E_PROTECTION_DAMAGED: {error}")),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            Ok(ProtectionList::default())
+        Ok(bytes) => {
+            serde_json::from_slice(&bytes).map_err(|error| format!("E_PROTECTION_DAMAGED: {error}"))
         }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(ProtectionList::default()),
         Err(error) => Err(format!("E_PROTECTION_UNREADABLE: {error}")),
     }
 }

@@ -259,15 +259,17 @@ impl SpaceTaskManager {
             "cleanup-plan-{}",
             self.next_plan_id.fetch_add(1, Ordering::Relaxed)
         );
+        // Read before the scan's lock: a plan with a protected item is refused outright.
+        let protection = super::protection::current()?;
         let plan = {
             let tasks = lock_records(&self.tasks);
             let record = completed_record(&tasks, scan_task_id)?;
             match record.result.as_ref() {
                 Some(TaskResult::Quick(result)) => {
-                    build_quick_plan_record(result, scan_task_id, plan_id, node_ids)
+                    build_quick_plan_record(result, scan_task_id, plan_id, node_ids, &protection)
                 }
                 Some(TaskResult::Deep(result)) => {
-                    build_deep_plan_record(result, scan_task_id, plan_id, node_ids)
+                    build_deep_plan_record(result, scan_task_id, plan_id, node_ids, &protection)
                 }
                 None => return Err(TASK_RESULT_UNAVAILABLE.into()),
             }

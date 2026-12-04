@@ -17,6 +17,7 @@ pub(crate) enum PlanError {
     NotCleanable(String),
     MissingMetadata(String),
     OverlappingNodes(String, String),
+    Protected(String),
 }
 
 impl fmt::Display for PlanError {
@@ -39,6 +40,12 @@ impl fmt::Display for PlanError {
                 write!(
                     formatter,
                     "Cleanup item {node_id} is missing validation metadata."
+                )
+            }
+            Self::Protected(node_id) => {
+                write!(
+                    formatter,
+                    "Cleanup item {node_id} is on the protection list."
                 )
             }
             Self::OverlappingNodes(left, right) => write!(
@@ -74,6 +81,10 @@ pub(crate) struct PlanValidation {
 pub(crate) struct StoredCleanupPlan {
     pub(crate) plan: CleanupPlan,
     pub(crate) validation: HashMap<String, PlanValidation>,
+    /// The protection list as it was when the cleanup started; the elevated helper checks
+    /// against this copy, since it may not see the user's own data folder.
+    #[serde(default)]
+    pub(crate) protection: super::protection::Protection,
 }
 
 #[cfg(test)]
@@ -83,7 +94,7 @@ pub(crate) fn build_deep_plan(
     plan_id: String,
     node_ids: &[String],
 ) -> Result<CleanupPlan, PlanError> {
-    Ok(build_deep_plan_record(result, scan_task_id, plan_id, node_ids)?.plan)
+    Ok(build_deep_plan_record(result, scan_task_id, plan_id, node_ids, &Default::default())?.plan)
 }
 
 pub(crate) fn build_deep_plan_record(
@@ -91,6 +102,7 @@ pub(crate) fn build_deep_plan_record(
     scan_task_id: &str,
     plan_id: String,
     node_ids: &[String],
+    protection: &super::protection::Protection,
 ) -> Result<StoredCleanupPlan, PlanError> {
     validate_selection(node_ids)?;
     let mut items = Vec::with_capacity(node_ids.len());
@@ -109,6 +121,9 @@ pub(crate) fn build_deep_plan_record(
             || indexed.classification.cleanup_kind == CleanupKind::None
         {
             return Err(PlanError::NotCleanable(node_id.clone()));
+        }
+        if protection.is_protected(Path::new(&indexed.node.path)) {
+            return Err(PlanError::Protected(node_id.clone()));
         }
         let impact_key = indexed
             .classification
@@ -155,6 +170,7 @@ pub(crate) fn build_deep_plan_record(
     Ok(StoredCleanupPlan {
         plan: finalize_plan(scan_task_id, plan_id, items),
         validation,
+        protection: protection.clone(),
     })
 }
 
@@ -165,7 +181,7 @@ pub(crate) fn build_quick_plan(
     plan_id: String,
     node_ids: &[String],
 ) -> Result<CleanupPlan, PlanError> {
-    Ok(build_quick_plan_record(result, scan_task_id, plan_id, node_ids)?.plan)
+    Ok(build_quick_plan_record(result, scan_task_id, plan_id, node_ids, &Default::default())?.plan)
 }
 
 pub(crate) fn build_quick_plan_record(
@@ -173,6 +189,7 @@ pub(crate) fn build_quick_plan_record(
     scan_task_id: &str,
     plan_id: String,
     node_ids: &[String],
+    protection: &super::protection::Protection,
 ) -> Result<StoredCleanupPlan, PlanError> {
     validate_selection(node_ids)?;
     let mut items = Vec::with_capacity(node_ids.len());
@@ -189,6 +206,9 @@ pub(crate) fn build_quick_plan_record(
             .ok_or_else(|| PlanError::MissingMetadata(node_id.clone()))?;
         if safety == SafetyClass::ViewOnly || cleanup_kind == CleanupKind::None {
             return Err(PlanError::NotCleanable(node_id.clone()));
+        }
+        if protection.is_protected(Path::new(&candidate.path)) {
+            return Err(PlanError::Protected(node_id.clone()));
         }
         let expected_identity = file_identity(Path::new(&candidate.path))
             .map_err(|_| PlanError::MissingMetadata(node_id.clone()))?;
@@ -217,6 +237,7 @@ pub(crate) fn build_quick_plan_record(
     Ok(StoredCleanupPlan {
         plan: finalize_plan(scan_task_id, plan_id, items),
         validation,
+        protection: protection.clone(),
     })
 }
 
@@ -390,6 +411,46 @@ mod tests {
         .unwrap();
         assert!(quick_plan.items[0].default_selected);
         assert!(!quick_plan.items[1].default_selected);
+    }
+
+    #[test]
+    fn a_plan_with_a_protected_item_is_refused() {
+        use crate::space_analysis::protection::{Protection, ProtectionList, Rule, RuleKind};
+        let temp = tempfile::tempdir().unwrap();
+        fs::write(temp.path().join("Cargo.toml"), b"[package]").unwrap();
+        fs::create_dir_all(temp.path().join("target")).unwrap();
+        fs::write(temp.path().join("target").join("a.bin"), vec![1u8; 4096]).unwrap();
+        let result = build_indexed_result(
+            &[temp.path().to_path_buf()],
+            &CancellationToken::default(),
+            |_| {},
+        )
+        .unwrap();
+        let root = result.summary().root_nodes[0].clone();
+        let target = result
+            .children(&root.node_id, 0, 100)
+            .unwrap()
+            .items
+            .into_iter()
+            .find(|n| n.name == "target")
+            .unwrap();
+        let protection = Protection::from_list(&ProtectionList {
+            rules: vec![Rule {
+                kind: RuleKind::Path,
+                value: target.path.clone(),
+                note: None,
+                added_at: 0,
+            }],
+        });
+        let error = build_deep_plan_record(
+            &result,
+            "scan-1",
+            "plan-1".into(),
+            std::slice::from_ref(&target.node_id),
+            &protection,
+        )
+        .unwrap_err();
+        assert_eq!(error, PlanError::Protected(target.node_id));
     }
 
     fn known_item(
