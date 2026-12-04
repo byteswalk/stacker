@@ -207,8 +207,8 @@ pub fn sessions_from_db(conn: &Connection) -> Result<Vec<Session>, String> {
                     id: format!("codex:{}", row.id),
                     kind: row.thread_source.clone(),
                     title: child_title(row),
-                    bytes: file_size(&row.rollout),
-                    path: row.rollout.trim_start_matches(r"\\?\").to_string(),
+                    bytes: file_size(&super::rollout::resolve(&row.rollout)),
+                    path: super::rollout::resolve(&row.rollout),
                 });
                 continue;
             }
@@ -241,8 +241,8 @@ pub fn sessions_from_db(conn: &Connection) -> Result<Vec<Session>, String> {
             pinned: row.pinned,
             status,
             children: Vec::new(),
-            bytes: file_size(&row.rollout),
-            path: row.rollout.trim_start_matches(r"\\?\").to_string(),
+            bytes: file_size(&super::rollout::resolve(&row.rollout)),
+            path: super::rollout::resolve(&row.rollout),
             in_desktop_index: false,
             parent_missing: child,
             favorite: false,

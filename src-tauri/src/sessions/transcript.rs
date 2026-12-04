@@ -131,9 +131,10 @@ pub fn session_contains(session: &super::model::Session, needle: &str) -> bool {
 }
 
 pub fn read(agent: Agent, path: &Path) -> Result<(Vec<Message>, bool), String> {
-    let file = fs::File::open(path).map_err(|_| "E_NOT_FOUND".to_string())?;
-    let mut complete = file.metadata().map(|m| m.len() <= MAX_FILE).unwrap_or(true);
-    let mut input = BufReader::new(file.take(MAX_FILE));
+    let mut complete = fs::metadata(path).map(|m| m.len() <= MAX_FILE).unwrap_or(true);
+    let mut input = BufReader::new(
+        super::rollout::open(path).map_err(|_| "E_NOT_FOUND".to_string())?.take(MAX_FILE),
+    );
     let mut messages = Vec::new();
     let mut fallback = Vec::new();
     let mut text_bytes = 0usize;
@@ -184,7 +185,7 @@ pub fn contains(agent: Agent, path: &Path, needle: &str) -> bool {
     if needle.is_empty() {
         return false;
     }
-    let Ok(file) = fs::File::open(path) else {
+    let Ok(file) = super::rollout::open(path) else {
         return false;
     };
     let mut input = BufReader::new(file.take(MAX_FILE));

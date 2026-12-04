@@ -16,6 +16,7 @@ pub mod migration;
 pub mod mimo_catalog;
 pub mod model;
 pub mod project;
+pub mod rollout;
 pub mod roots;
 pub mod summary;
 pub mod summary_job;
