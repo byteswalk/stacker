@@ -1265,7 +1265,9 @@ pub(crate) fn open_scoped_shell_with_intro(
                 setup.push("echo.".into());
             }
             let mut command = std::process::Command::new("cmd.exe");
-            command.args(["/c", "start", &title, "cmd.exe", "/k", &setup.join(" && ")]);
+            // `start` gets an empty title: one passed here is parsed by cmd, so a title such
+            // as `R&D` would run `D`. The `title` line above names the window instead.
+            command.args(["/c", "start", "", "cmd.exe", "/k", &setup.join(" && ")]);
             command.current_dir(&cwd);
             apply_fresh_env_to_command(&mut command);
             command.envs(environment.iter().map(|(k, v)| (k, v)));
@@ -1285,14 +1287,8 @@ pub(crate) fn open_scoped_shell_with_intro(
             setup.push("unset STACKER_SHELL_CWD STACKER_SHELL_TITLE STACKER_SHELL_INTRO".into());
             setup.push("exec bash -i".into());
             let mut command = std::process::Command::new("cmd.exe");
-            command.args([
-                "/c",
-                "start",
-                &cmd_text(title),
-                &git_bash,
-                "-lc",
-                &setup.join("; "),
-            ]);
+            // An empty `start` title, as for cmd: the printf above names the window.
+            command.args(["/c", "start", "", &git_bash, "-lc", &setup.join("; ")]);
             command.current_dir(&cwd);
             apply_fresh_env_to_command(&mut command);
             command.envs(environment.iter().map(|(k, v)| (k, v)));
@@ -1771,6 +1767,20 @@ mod tests {
     use std::io::{Read, Write};
     use std::net::TcpListener;
     use std::time::Duration;
+
+    #[test]
+    fn every_cmd_start_gets_an_empty_title() {
+        // `cmd /c start <title>` parses the title: `R&D` would run `D`. Windows are named
+        // from inside the shell instead, so every `start` here takes "" as its title.
+        let source = include_str!("installer.rs");
+        let starts: Vec<&str> = source
+            .split("\"start\",")
+            .skip(1)
+            .map(|rest| rest.trim_start().split(',').next().unwrap_or_default())
+            .collect();
+        assert!(starts.len() >= 6, "{starts:?}");
+        assert!(starts.iter().all(|title| *title == "\"\""), "{starts:?}");
+    }
 
     #[test]
     fn cmd_text_cannot_end_the_argument_or_expand_variables() {
