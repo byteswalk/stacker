@@ -2,7 +2,7 @@ import { invoke } from "../../invoke";
 import { cleanupLabel } from "./components/CleanupResultModal";
 import { KNOWN_ITEM_NAMES } from "./knownNames";
 
-export type LowSpaceStep = "idleBuild" | "build" | "caches" | "system";
+export type LowSpaceStep = "idleBuild" | "build" | "caches" | "system" | "recentTemp";
 
 export type LowSpaceItem = { path: string; label: string; freed: number; error: string | null };
 export type LowSpaceStepRecord = { step: LowSpaceStep; freed: number; items: LowSpaceItem[]; more: number };
@@ -31,6 +31,7 @@ export const STEP_LABEL: Record<LowSpaceStep, string> = {
   build: "在用项目的开发产物",
   caches: "缓存与下载",
   system: "临时文件与系统缓存",
+  recentTemp: "近期临时文件（2 小时没改动过）",
 };
 
 export const lowSpaceStatus = () => invoke<LowSpaceStatus>("low_space_status");

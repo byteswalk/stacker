@@ -2,7 +2,7 @@
 //! has twice the threshold free, so it does not run low again with the next build.
 
 use super::find::{self, Env};
-use super::model::{Candidate, DiskSpace, ItemRecord, RunRecord, Step, StepRecord};
+use super::model::{Candidate, DiskSpace, ItemRecord, Removal, RunRecord, Step, StepRecord};
 use super::remove::{self, Removed};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -167,6 +167,13 @@ impl Source for System<'_> {
                 );
                 found.extend(find::system_candidates(&self.disk, &self.roots, self.env));
             }
+            Step::RecentTemp => {
+                found.extend(find::recent_temp_candidates(
+                    &self.disk,
+                    &self.roots,
+                    self.env,
+                ));
+            }
             _ => {}
         }
         let mut found = find::without_nested(found);
@@ -176,10 +183,14 @@ impl Source for System<'_> {
 
     fn remove(&self, candidate: &Candidate) -> Removed {
         let env = self.env;
+        let idle = match candidate.removal {
+            Removal::OldEntries(idle) => idle,
+            _ => find::TEMP_AGE,
+        };
         remove::remove(
             &candidate.path,
             candidate.removal,
-            &|path: &Path, newest| find::temp_entry_may_go(path, newest, env),
+            &|path: &Path, newest| find::temp_entry_may_go(path, newest, idle, env),
         )
     }
 

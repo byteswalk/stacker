@@ -19,6 +19,9 @@ pub const RECENT: u64 = 30 * 60;
 /// Temporary files nothing has written to for a week are not in use: the age Windows' own
 /// Disk Cleanup uses.
 pub const TEMP_AGE: u64 = 7 * DAY;
+/// When a week-old cut was not enough: an entry nobody has written to for this long is a
+/// finished installer's payload or a test run's leftovers, not work in progress.
+pub const RECENT_TEMP_IDLE: u64 = 2 * 60 * 60;
 /// How deep a disk is walked looking for projects, and how many folders at most.
 const WALK_DEPTH: usize = 6;
 const WALK_LIMIT: usize = 150_000;
@@ -476,26 +479,27 @@ fn plain_dir(path: &Path) -> bool {
     })
 }
 
-/// Whether a temporary entry may go: old enough, nothing running from it, and not Claude's
-/// scratch folders, which the session leftovers clean by each session's own activity.
-pub fn temp_entry_may_go(path: &Path, newest: u64, env: &Env) -> bool {
+/// Whether a temporary entry may go: nothing has written to it for `idle` seconds, nothing
+/// runs from it, and it is not Claude's scratch folder, which the session leftovers clean by
+/// each session's own activity. A file a program still holds open cannot be deleted anyway.
+pub fn temp_entry_may_go(path: &Path, newest: u64, idle: u64, env: &Env) -> bool {
     let claude = path
         .file_name()
         .is_some_and(|name| name.eq_ignore_ascii_case("claude"));
     !claude
-        && newest.saturating_add(TEMP_AGE) < env.guard.now
+        && newest.saturating_add(idle) < env.guard.now
         && !running_inside(path, &env.guard.running)
 }
 
-/// What a temporary folder's old entries add up to.
-pub fn old_temp_bytes(dir: &Path, env: &Env) -> (u64, u64) {
+/// What a temporary folder's entries idle for `idle` seconds add up to.
+pub fn old_temp_bytes(dir: &Path, idle: u64, env: &Env) -> (u64, u64) {
     let Ok(entries) = fs::read_dir(dir) else {
         return (0, 0);
     };
     let mut total = (0, 0);
     for path in entries.flatten().map(|e| e.path()) {
         let (bytes, _, newest) = project_junk::size_of(&path);
-        if temp_entry_may_go(&path, newest, env) {
+        if temp_entry_may_go(&path, newest, idle, env) {
             total.0 += bytes;
             total.1 = total.1.max(newest);
         }
@@ -503,20 +507,26 @@ pub fn old_temp_bytes(dir: &Path, env: &Env) -> (u64, u64) {
     total
 }
 
-/// Temporary files, browser caches, crash dumps and the caches Windows and editors rebuild.
-pub fn system_candidates(disk: &str, roots: &[String], env: &Env) -> Vec<Candidate> {
+/// The temporary folders on this disk, as candidates of `step` for entries idle for `idle`.
+fn temp_candidates(
+    disk: &str,
+    roots: &[String],
+    env: &Env,
+    step: Step,
+    idle: u64,
+) -> Vec<Candidate> {
     let mut found = Vec::new();
     for dir in &env.temp_dirs {
         if !on_disk(dir, disk, roots) || !plain_dir(dir) {
             continue;
         }
-        let (bytes, newest) = old_temp_bytes(dir, env);
+        let (bytes, newest) = old_temp_bytes(dir, idle, env);
         if bytes >= MIN_ITEM {
             let system = norm(dir).contains("\\windows\\temp");
             found.push(Candidate {
-                step: Step::System,
+                step,
                 path: dir.clone(),
-                removal: Removal::OldEntries(TEMP_AGE),
+                removal: Removal::OldEntries(idle),
                 bytes,
                 label: if system {
                     "spaceAnalysis.known.windowsTemp"
@@ -528,6 +538,18 @@ pub fn system_candidates(disk: &str, roots: &[String], env: &Env) -> Vec<Candida
             });
         }
     }
+    found
+}
+
+/// The last step, once everything else was not enough: temporary entries idle for a couple
+/// of hours rather than a week.
+pub fn recent_temp_candidates(disk: &str, roots: &[String], env: &Env) -> Vec<Candidate> {
+    temp_candidates(disk, roots, env, Step::RecentTemp, RECENT_TEMP_IDLE)
+}
+
+/// Temporary files, browser caches, crash dumps and the caches Windows and editors rebuild.
+pub fn system_candidates(disk: &str, roots: &[String], env: &Env) -> Vec<Candidate> {
+    let mut found = temp_candidates(disk, roots, env, Step::System, TEMP_AGE);
     for (path, label) in program_caches(env) {
         if !on_disk(&path, disk, roots) || !plain_dir(&path) {
             continue;
@@ -571,6 +593,7 @@ pub fn order(candidates: &mut [Candidate]) {
             (Step::Build, _) => (0, c.newest),
             (Step::Caches, Removal::Contents) => (0, u64::MAX - c.bytes),
             (Step::System, Removal::OldEntries(_)) => (0, u64::MAX - c.bytes),
+            (Step::RecentTemp, _) => (0, u64::MAX - c.bytes),
             _ => (1, u64::MAX - c.bytes),
         };
         (Step::ALL.iter().position(|s| *s == c.step), rank)

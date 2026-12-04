@@ -101,7 +101,7 @@ export function LowSpaceAuto() {
         {status.runs.length > 0 && <button className="gh sm" onClick={() => setRecordsOpen(true)}><i className="ti ti-history" />{tr("自动清理记录")}</button>}
       </span>
     </div>
-    <p className="low-space-hint">{tr("依次清理：闲置项目的开发产物 → 在用项目的开发产物 → 缓存与下载 → 系统盘的临时文件与系统缓存，清到剩余达到设定值的两倍为止。源码、文档、虚拟环境、模型和回收站从不自动删除。")}</p>
+    <p className="low-space-hint">{tr("依次清理：闲置项目的开发产物 → 在用项目的开发产物 → 缓存与下载 → 临时文件与系统缓存 → 仍不够时，2 小时内没改动过的临时文件，清到剩余达到设定值的两倍为止。源码、文档、虚拟环境、模型和回收站从不自动删除。")}</p>
     {lowDisks.length > 0 ? <div className="low-space-disks">
       {lowDisks.map((disk) => {
         const run = lastRunOf(status.runs, disk.root);

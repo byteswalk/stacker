@@ -16,10 +16,19 @@ pub enum Step {
     Caches,
     /// Temporary files and the caches of the system and the user's programs.
     System,
+    /// When that was not enough: temporary entries nothing has written to for a couple of
+    /// hours and nothing runs from — an installer's unpacked payload, test runs' leftovers.
+    RecentTemp,
 }
 
 impl Step {
-    pub const ALL: [Step; 4] = [Step::IdleBuild, Step::Build, Step::Caches, Step::System];
+    pub const ALL: [Step; 5] = [
+        Step::IdleBuild,
+        Step::Build,
+        Step::Caches,
+        Step::System,
+        Step::RecentTemp,
+    ];
 
     /// Idle build output is worth nothing and goes whole; from the next step on the cleanup
     /// stops as soon as the disk has room again.

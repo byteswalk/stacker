@@ -339,20 +339,37 @@ fn a_package_cache_in_use_or_read_by_a_running_tool_stays() {
 fn old_temporary_entries_go_but_not_recent_ones_or_claude_s() {
     let env = env(vec![PathBuf::from(r"C:\Temp\setup\run.exe")]);
     let old = NOW - 8 * DAY;
-    assert!(find::temp_entry_may_go(Path::new(r"C:\Temp\x"), old, &env));
-    assert!(!find::temp_entry_may_go(
-        Path::new(r"C:\Temp\x"),
-        NOW - DAY,
-        &env
-    ));
+    let week = find::TEMP_AGE;
+    let hours = find::RECENT_TEMP_IDLE;
+    let x = Path::new(r"C:\Temp\x");
+    assert!(find::temp_entry_may_go(x, old, week, &env));
+    assert!(!find::temp_entry_may_go(x, NOW - DAY, week, &env));
     assert!(!find::temp_entry_may_go(
         Path::new(r"C:\Temp\claude"),
         old,
+        week,
         &env
     ));
     assert!(!find::temp_entry_may_go(
         Path::new(r"C:\Temp\setup"),
         old,
+        week,
+        &env
+    ));
+    // The fallback cut: three hours idle may go, ten minutes ago may not, and what a
+    // program runs from or Claude's folder never does.
+    assert!(find::temp_entry_may_go(x, NOW - 3 * 3600, hours, &env));
+    assert!(!find::temp_entry_may_go(x, NOW - 600, hours, &env));
+    assert!(!find::temp_entry_may_go(
+        Path::new(r"C:\Temp\claude"),
+        NOW - DAY,
+        hours,
+        &env
+    ));
+    assert!(!find::temp_entry_may_go(
+        Path::new(r"C:\Temp\setup"),
+        NOW - DAY,
+        hours,
         &env
     ));
 }
@@ -718,6 +735,8 @@ fn a_low_disk_loses_build_output_caches_and_old_temporary_files_and_nothing_else
     write(&tmp.join("claude").join("session").join("b.bin"), mib);
     age(&tmp, 10 * DAY);
     write(&tmp.join("new.bin"), mib);
+    write(&tmp.join("installer").join("payload.bin"), mib);
+    age(&tmp.join("installer"), 3 * 60 * 60);
     let local = root.join("local");
     write(&local.join("D3DSCache").join("shader.bin"), mib);
 
@@ -749,7 +768,12 @@ fn a_low_disk_loses_build_output_caches_and_old_temporary_files_and_nothing_else
     let steps: Vec<Step> = record.steps.iter().map(|s| s.step).collect();
     assert_eq!(
         steps,
-        vec![Step::IdleBuild, Step::Caches, Step::System],
+        vec![
+            Step::IdleBuild,
+            Step::Caches,
+            Step::System,
+            Step::RecentTemp
+        ],
         "{record:#?}"
     );
     assert!(record.freed >= 3 * mib as u64, "{record:#?}");
@@ -761,6 +785,10 @@ fn a_low_disk_loses_build_output_caches_and_old_temporary_files_and_nothing_else
     assert!(
         !tmp.join("old-entry").exists(),
         "a week-old temporary entry goes"
+    );
+    assert!(
+        !tmp.join("installer").exists(),
+        "still low: a temporary entry idle for hours goes too"
     );
     for kept in [
         app.join("src").join("main.rs"),
