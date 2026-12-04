@@ -4,8 +4,6 @@
 
 pub mod auto;
 pub mod clean;
-// Nothing calls it until the space tab groups cards by these links.
-#[allow(dead_code)]
 pub mod links;
 pub mod model;
 pub mod scan;
@@ -16,7 +14,7 @@ pub mod slim;
 mod tests;
 
 #[tauri::command]
-pub async fn leftovers_scan(refresh: bool) -> Result<model::LeftoverReport, String> {
+pub async fn leftovers_scan(refresh: bool) -> Result<model::SpaceReport, String> {
     crate::sessions::commands::blocking(move || Ok(scan::cached(refresh)?.report.clone())).await
 }
 

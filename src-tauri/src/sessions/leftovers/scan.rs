@@ -1,10 +1,11 @@
-//! Groups Claude and Codex sessions by the folder they worked in, and lists what each project's
-//! sessions left behind: build outputs, scratch folders, checkpoints and screenshots.
+//! Groups sessions by the projects they worked in, and lists what each shared project space
+//! holds: build outputs, environments and old release folders.
 
-use super::model::{LeftoverItem, LeftoverKind, LeftoverReport, Operation, ProjectLeftovers, Scan};
+use super::model::{LeftoverItem, LeftoverKind, Operation, Scan, SharedSpace, SpaceReport};
 use super::settings::Settings;
 use super::slim;
 use crate::project_junk::{self, JunkKind};
+use crate::space_analysis::protection::Protection;
 use crate::sessions::model::{Agent, Roots, Session};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -17,6 +18,11 @@ const MIN_ITEM: u64 = 1 << 20;
 const SCAN_WORKERS: usize = 4;
 const CACHE_FOR: Duration = Duration::from_secs(300);
 pub const ORPHAN_KEY: &str = "orphan-temp";
+/// A session updated this recently is at work.
+pub const IN_USE_SECONDS: u64 = 3600;
+#[allow(dead_code)] // used by the session cards
+pub const BLOCK_SESSION_IN_USE: &str = "会话正在进行";
+pub const BLOCK_PROJECT_IN_USE: &str = "有会话正在使用这个项目";
 
 /// The machine as the scan sees it; tests give their own.
 pub struct Env {
@@ -33,10 +39,17 @@ pub struct Env {
     /// programs, app data and the agents' own data folders.
     pub protected: Vec<PathBuf>,
     pub running: Vec<PathBuf>,
+    /// What the user asked never to be touched; every delete checks it.
+    pub protection: Protection,
 }
 
 impl Env {
-    pub fn system(roots: &Roots) -> Env {
+    pub fn system(roots: &Roots) -> Result<Env, String> {
+        Ok(Env::system_with(roots, crate::space_analysis::protection::current()?))
+    }
+
+    /// The machine with the protection list the caller already holds.
+    pub fn system_with(roots: &Roots, protection: Protection) -> Env {
         let var = |name: &str| std::env::var_os(name).map(PathBuf::from);
         let protected = [
             var("SystemRoot"),
@@ -62,6 +75,7 @@ impl Env {
             home: dirs::home_dir().unwrap_or_default(),
             protected,
             running: crate::sessions::footprint::processes::running_images(),
+            protection,
         }
     }
 }
@@ -138,12 +152,15 @@ fn temp_folders(temp_claude: &Path) -> HashMap<String, Vec<PathBuf>> {
 }
 
 /// A transcript's size and write time when it was measured, and what slimming it saves.
+#[allow(dead_code)] // used again by the session cards
 type Measured = HashMap<PathBuf, (u64, SystemTime, slim::Measure)>;
 
+#[allow(dead_code)] // used again by the session cards
 static MEASURED: Mutex<Option<Measured>> = Mutex::new(None);
 
 /// What slimming a transcript saves, remembered while the file does not change: reading
 /// gigabytes of transcripts again on every scan is what makes a scan slow.
+#[allow(dead_code)] // used again by the session cards
 fn images_in(path: &Path) -> slim::Measure {
     let Some(stamp) = std::fs::metadata(path)
         .ok()
@@ -172,6 +189,9 @@ struct Builder<'a> {
     items: Vec<LeftoverItem>,
     operations: &'a mut HashMap<String, Operation>,
     running: &'a [String],
+    protection: &'a Protection,
+    /// Why everything in this card is held back, when a session is at work.
+    block: Option<&'static str>,
 }
 
 impl Builder<'_> {
@@ -190,16 +210,28 @@ impl Builder<'_> {
         if bytes < MIN_ITEM || operation.paths.is_empty() {
             return;
         }
-        let blocked = operation.paths.iter().find_map(|path| {
-            let path = norm(path);
-            self.running
-                .iter()
-                .find(|image| inside(image, &path))
-                .map(|image| {
-                    let name = image.rsplit('\\').next().unwrap_or(image);
-                    format!("有程序正在运行：{name}")
+        let blocked = self
+            .block
+            .map(str::to_string)
+            .or_else(|| {
+                operation
+                    .paths
+                    .iter()
+                    .any(|p| self.protection.is_protected(p))
+                    .then(|| crate::space_analysis::protection::REASON_PROTECTED.to_string())
+            })
+            .or_else(|| {
+                operation.paths.iter().find_map(|path| {
+                    let path = norm(path);
+                    self.running
+                        .iter()
+                        .find(|image| inside(image, &path))
+                        .map(|image| {
+                            let name = image.rsplit('\\').next().unwrap_or(image);
+                            format!("有程序正在运行：{name}")
+                        })
                 })
-        });
+            });
         let id = format!("{}|{kind:?}|{part}", self.key);
         self.items.push(LeftoverItem {
             id: id.clone(),
@@ -246,40 +278,43 @@ struct Group<'a> {
     sessions: Vec<&'a Session>,
 }
 
-fn groups(sessions: &[Session]) -> Vec<Group<'_>> {
+fn groups<'a>(sessions: &'a [Session], links: &[(String, Vec<PathBuf>)]) -> Vec<Group<'a>> {
+    let by_id: HashMap<&str, &Session> = sessions.iter().map(|s| (s.id.as_str(), s)).collect();
     let mut by_key: HashMap<String, Group> = HashMap::new();
-    for session in sessions
-        .iter()
-        .filter(|s| matches!(s.agent, Agent::Claude | Agent::Codex))
-    {
-        let path = PathBuf::from(&session.project.path);
-        let key = norm(&path);
-        let group = by_key.entry(key.clone()).or_insert_with(|| Group {
-            name: if session.project.name.is_empty() {
-                "未记录工作目录".into()
-            } else {
-                session.project.name.clone()
-            },
-            key,
-            path,
-            sessions: Vec::new(),
-        });
-        group.sessions.push(session);
+    for (id, roots) in links {
+        let Some(session) = by_id.get(id.as_str()) else { continue };
+        for root in roots {
+            let key = norm(root);
+            by_key
+                .entry(key.clone())
+                .or_insert_with(|| Group {
+                    name: root
+                        .file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_else(|| key.clone()),
+                    key,
+                    path: root.clone(),
+                    sessions: Vec::new(),
+                })
+                .sessions
+                .push(session);
+        }
     }
-    by_key.into_values().collect()
+    let mut list: Vec<Group> = by_key.into_values().collect();
+    for g in &mut list {
+        g.sessions.sort_by(|a, b| a.id.cmp(&b.id));
+    }
+    list
 }
 
 pub fn scan_with(sessions: &[Session], settings: &Settings, env: &Env) -> Scan {
     let inactive_after = env
         .now
         .saturating_sub(u64::from(settings.inactive_days) * DAY);
-    let checkpoints_after = env
-        .now
-        .saturating_sub(u64::from(settings.checkpoint_days) * DAY);
-    let slim_after = env.now.saturating_sub(u64::from(settings.slim_days) * DAY);
     let running: Vec<String> = env.running.iter().map(|p| norm(p)).collect();
     let mut temp = temp_folders(&env.temp_claude);
-    let groups = groups(sessions);
+    let links = super::links::link(sessions, env);
+    let groups = groups(sessions, &links);
 
     // Each project folder is looked into once, four at a time.
     let skipped: Vec<Option<&'static str>> =
@@ -312,7 +347,7 @@ pub fn scan_with(sessions: &[Session], settings: &Settings, env: &Env) -> Scan {
     };
 
     let mut operations = HashMap::new();
-    let mut projects = Vec::new();
+    let mut shared = Vec::new();
     for ((group, skip), junk) in groups.iter().zip(&skipped).zip(junk) {
         // A folder inside another project's folder belongs to the deeper project.
         let deeper: Vec<&String> = roots
@@ -323,7 +358,7 @@ pub fn scan_with(sessions: &[Session], settings: &Settings, env: &Env) -> Scan {
             .map(|report| report.items)
             .unwrap_or_default()
             .into_iter()
-            .filter(|item| !matches!(item.kind, JunkKind::Releases) && !item.id.ends_with("*.log"))
+            .filter(|item| !item.id.ends_with("*.log"))
             .filter(|item| {
                 !deeper
                     .iter()
@@ -345,14 +380,53 @@ pub fn scan_with(sessions: &[Session], settings: &Settings, env: &Env) -> Scan {
         let last_activity = sessions_newest.max(builds_newest);
         let active = last_activity >= inactive_after;
 
+        let in_use = group
+            .sessions
+            .iter()
+            .any(|s| s.updated_at + IN_USE_SECONDS >= env.now);
         let mut builder = Builder {
             key: group.key.clone(),
             items: Vec::new(),
             operations: &mut operations,
             running: &running,
+            protection: &env.protection,
+            block: in_use.then_some(BLOCK_PROJECT_IN_USE),
         };
+        // Only the folders beyond the newest three are offered; the scan already left out the newest.
+        let mut releases: Vec<&project_junk::JunkItem> = junk_items
+            .iter()
+            .filter(|i| matches!(i.kind, JunkKind::Releases))
+            .collect();
+        releases.sort_by_key(|i| {
+            std::cmp::Reverse(
+                project_junk::version_of(i.id.rsplit('/').next().unwrap_or(&i.id))
+                    .unwrap_or_default(),
+            )
+        });
+        let kept_extra: std::collections::HashSet<&str> =
+            releases.iter().take(2).map(|i| i.id.as_str()).collect();
         for item in &junk_items {
             let path = PathBuf::from(&item.path);
+            if matches!(item.kind, JunkKind::Releases) {
+                if !kept_extra.contains(item.id.as_str()) {
+                    let name = item.id.rsplit('/').next().unwrap_or(&item.id);
+                    builder.push(
+                        LeftoverKind::Releases,
+                        &item.id,
+                        format!("旧发布版本 {name}"),
+                        "更早的发布版本，保留最新 3 个。需要时重新构建即可。",
+                        item.path.clone(),
+                        (item.bytes, item.files),
+                        false,
+                        Operation {
+                            root: group.path.clone(),
+                            paths: vec![path],
+                            slim: false,
+                        },
+                    );
+                }
+                continue;
+            }
             let environment = matches!(item.kind, JunkKind::Environment);
             let kind = if environment {
                 LeftoverKind::Environment
@@ -431,101 +505,9 @@ pub fn scan_with(sessions: &[Session], settings: &Settings, env: &Env) -> Scan {
             }
         }
 
-        // Per-session leftovers, for the sessions that have been left alone long enough.
-        let claude: Vec<&&Session> = group
-            .sessions
-            .iter()
-            .filter(|s| s.agent == Agent::Claude)
-            .collect();
-        let mut scratch = (Vec::new(), 0, 0, 0usize);
-        let mut snapshots = (Vec::new(), 0, 0, 0usize);
-        for session in &claude {
-            let id = session.native_id.to_lowercase();
-            let folders = temp.remove(&id).unwrap_or_default();
-            if session.updated_at < inactive_after && !folders.is_empty() {
-                for folder in folders {
-                    let (bytes, files, _) = project_junk::size_of(&folder);
-                    scratch.0.push(folder);
-                    scratch.1 += bytes;
-                    scratch.2 += files;
-                }
-                scratch.3 += 1;
-            }
-            let history = env.file_history.join(&session.native_id);
-            if session.updated_at < checkpoints_after && history.is_dir() {
-                let (bytes, files, _) = project_junk::size_of(&history);
-                snapshots.0.push(history);
-                snapshots.1 += bytes;
-                snapshots.2 += files;
-                snapshots.3 += 1;
-            }
-        }
-        builder.push(
-            LeftoverKind::Temp,
-            "temp",
-            "会话临时目录".into(),
-            "Claude 为会话准备的草稿目录，会话结束后就用不上了。",
-            format!("{}（{} 个会话）", env.temp_claude.display(), scratch.3),
-            (scratch.1, scratch.2),
-            true,
-            Operation {
-                root: env.temp_claude.clone(),
-                paths: scratch.0,
-                slim: false,
-            },
-        );
-        builder.push(
-            LeftoverKind::Checkpoints,
-            "checkpoints",
-            "旧会话的检查点".into(),
-            "用于回退文件改动的快照；删除后这些旧会话不能再回退，但仍可查看和续聊。",
-            format!("{}（{} 个会话）", env.file_history.display(), snapshots.3),
-            (snapshots.1, snapshots.2),
-            true,
-            Operation {
-                root: env.file_history.clone(),
-                paths: snapshots.0,
-                slim: false,
-            },
-        );
-        if settings.slim {
-            let mut files = Vec::new();
-            let mut saving = slim::Saving::default();
-            let mut count = 0usize;
-            for session in group.sessions.iter().filter(|s| s.updated_at < slim_after) {
-                let mut touched = false;
-                for transcript in std::iter::once(&session.path).chain(&session.copies) {
-                    let path = PathBuf::from(transcript);
-                    let found = images_in(&path);
-                    if found.shrinkable > 0 {
-                        saving.bytes += found.estimate;
-                        saving.images += found.shrinkable;
-                        files.push(path);
-                        touched = true;
-                    }
-                }
-                count += usize::from(touched);
-            }
-            let root = common_root(&files);
-            builder.push(
-                LeftoverKind::Images,
-                "images",
-                "旧会话里的截图".into(),
-                "把会话记录里过大的截图缩到模型实际收到的尺寸，文字全部保留，照样能查看和续聊。",
-                format!("{count} 个会话 · {} 张截图", saving.images),
-                (saving.bytes, saving.images),
-                true,
-                Operation {
-                    root,
-                    paths: files,
-                    slim: true,
-                },
-            );
-        }
-
         let mut items = builder.items;
         items.sort_by_key(|item| std::cmp::Reverse(item.bytes));
-        projects.push(ProjectLeftovers {
+        shared.push(SharedSpace {
             key: group.key.clone(),
             name: group.name.clone(),
             path: group.path.to_string_lossy().into_owned(),
@@ -539,15 +521,20 @@ pub fn scan_with(sessions: &[Session], settings: &Settings, env: &Env) -> Scan {
                     }
                     list
                 }),
-            sessions: group.sessions.len(),
+            sessions: group.sessions.iter().map(|s| s.id.clone()).collect(),
             last_activity,
             active,
+            in_use,
             skipped: skip.map(str::to_string),
             items,
         });
     }
 
-    // Scratch folders of sessions Claude no longer lists, left alone long enough.
+    // Scratch folders of sessions Claude no longer lists, left alone long enough. The folders
+    // of listed sessions are theirs, not orphans.
+    for session in sessions.iter().filter(|s| s.agent == Agent::Claude) {
+        temp.remove(&session.native_id.to_lowercase());
+    }
     let orphans: Vec<(PathBuf, u64, u64)> = temp
         .into_values()
         .flatten()
@@ -562,6 +549,8 @@ pub fn scan_with(sessions: &[Session], settings: &Settings, env: &Env) -> Scan {
             items: Vec::new(),
             operations: &mut operations,
             running: &running,
+            protection: &env.protection,
+            block: None,
         };
         builder.push(
             LeftoverKind::Temp,
@@ -580,46 +569,48 @@ pub fn scan_with(sessions: &[Session], settings: &Settings, env: &Env) -> Scan {
                 slim: false,
             },
         );
-        projects.push(ProjectLeftovers {
+        shared.push(SharedSpace {
             key: ORPHAN_KEY.into(),
             name: "已不在会话列表中的会话".into(),
             path: env.temp_claude.to_string_lossy().into_owned(),
             agents: vec![Agent::Claude],
-            sessions: 0,
+            sessions: vec![],
             last_activity: 0,
             active: false,
+            in_use: false,
             skipped: None,
             items: builder.items,
         });
     }
 
-    let recommended_of = |p: &ProjectLeftovers| -> u64 {
+    let recommended_of = |p: &SharedSpace| -> u64 {
         p.items
             .iter()
             .filter(|i| i.recommended)
             .map(|i| i.bytes)
             .sum()
     };
-    projects.retain(|p| !p.items.is_empty() || p.skipped.is_some());
-    projects.sort_by_key(|p| {
+    shared.retain(|p| !p.items.is_empty() || p.skipped.is_some());
+    shared.sort_by_key(|p| {
         (
             std::cmp::Reverse(recommended_of(p)),
             std::cmp::Reverse(p.items.iter().map(|i| i.bytes).sum::<u64>()),
         )
     });
-    let all = projects.iter().flat_map(|p| p.items.iter());
     // Old profiles and the incremental cache are inside a build folder already counted.
-    let total = all
-        .clone()
-        .filter(|i| !matches!(i.kind, LeftoverKind::Stale | LeftoverKind::Incremental))
-        .map(|i| i.bytes)
-        .sum();
-    let recommended = all.filter(|i| i.recommended).map(|i| i.bytes).sum();
+    let counted = |i: &&LeftoverItem| !matches!(i.kind, LeftoverKind::Stale | LeftoverKind::Incremental);
+    let shared_total = shared.iter().flat_map(|p| p.items.iter()).filter(counted).map(|i| i.bytes).sum();
+    let recommended = shared.iter().flat_map(|p| p.items.iter()).filter(|i| i.recommended).map(|i| i.bytes).sum();
+    let claude_drive: String = env.file_history.to_string_lossy().chars().take(3).collect();
     Scan {
-        report: LeftoverReport {
-            projects,
-            total,
+        report: SpaceReport {
+            shared,
+            sessions: Vec::new(),
+            shared_total,
+            own_total: 0,
+            agents: Vec::new(),
             recommended,
+            disk_free: crate::space_analysis::low_space::space_of(&claude_drive).map(|(_, free)| free),
             scanned_at: env.now,
             settings: settings.clone(),
         },
@@ -628,6 +619,7 @@ pub fn scan_with(sessions: &[Session], settings: &Settings, env: &Env) -> Scan {
 }
 
 /// The deepest folder every transcript is inside: deletion and rewriting stay within it.
+#[allow(dead_code)] // used again by the session cards
 fn common_root(files: &[PathBuf]) -> PathBuf {
     let mut root = match files.first().and_then(|f| f.parent()) {
         Some(parent) => parent.to_path_buf(),
@@ -652,7 +644,7 @@ pub fn run() -> Result<Arc<Scan>, String> {
     let scan = Arc::new(scan_with(
         &sessions,
         &super::settings::load(),
-        &Env::system(&roots),
+        &Env::system(&roots)?,
     ));
     if let Ok(mut cache) = CACHE.lock() {
         *cache = Some((Instant::now(), scan.clone()));

@@ -36,9 +36,10 @@ fn token() -> String {
 
 fn find<'a>(scan: &'a Scan, id: &str) -> Option<&'a LeftoverItem> {
     scan.report
-        .projects
+        .shared
         .iter()
         .flat_map(|p| p.items.iter())
+        .chain(scan.report.sessions.iter().flat_map(|s| s.items.iter()))
         .find(|i| i.id == id)
 }
 

@@ -15,11 +15,15 @@ pub enum LeftoverKind {
     Incremental,
     /// A virtual environment: rebuilt only by downloading every package again.
     Environment,
+    /// Older release folders beyond the newest three.
+    Releases,
     /// The scratch folders Claude made for the project's sessions.
     Temp,
     /// Claude's file snapshots for rewinding the project's old sessions.
+    #[allow(dead_code)] // built again by the session cards
     Checkpoints,
     /// Screenshots inside the transcripts of the project's old sessions.
+    #[allow(dead_code)] // built again by the session cards
     Images,
 }
 
@@ -42,15 +46,18 @@ pub struct LeftoverItem {
 
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct ProjectLeftovers {
+pub struct SharedSpace {
     pub key: String,
     pub name: String,
     pub path: String,
     pub agents: Vec<Agent>,
-    pub sessions: usize,
+    /// Ids of the sessions that worked in this project.
+    pub sessions: Vec<String>,
     /// The newest of the project's sessions and of its build outputs (Unix seconds).
     pub last_activity: u64,
     pub active: bool,
+    /// A session linked to the project was updated within the last hour.
+    pub in_use: bool,
     /// Why the project's own folder was not looked into.
     pub skipped: Option<String>,
     pub items: Vec<LeftoverItem>,
@@ -58,10 +65,42 @@ pub struct ProjectLeftovers {
 
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct LeftoverReport {
-    pub projects: Vec<ProjectLeftovers>,
-    pub total: u64,
+pub struct SessionSpace {
+    pub id: String,
+    pub agent: Agent,
+    pub title: String,
+    pub project: String,
+    /// Keys of the shared spaces the session worked in.
+    pub shared: Vec<String>,
+    pub updated_at: u64,
+    pub in_use: bool,
+    pub record_bytes: u64,
+    pub image_bytes: u64,
+    pub images: u64,
+    pub brain_bytes: u64,
+    pub archivable: bool,
+    pub items: Vec<LeftoverItem>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentTotal {
+    pub agent: Agent,
+    pub sessions: usize,
+    pub bytes: u64,
+    pub image_bytes: u64,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SpaceReport {
+    pub shared: Vec<SharedSpace>,
+    pub sessions: Vec<SessionSpace>,
+    pub shared_total: u64,
+    pub own_total: u64,
+    pub agents: Vec<AgentTotal>,
     pub recommended: u64,
+    pub disk_free: Option<u64>,
     pub scanned_at: u64,
     pub settings: Settings,
 }
@@ -77,6 +116,6 @@ pub struct Operation {
 }
 
 pub struct Scan {
-    pub report: LeftoverReport,
+    pub report: SpaceReport,
     pub operations: std::collections::HashMap<String, Operation>,
 }

@@ -195,6 +195,7 @@ mod tests {
             home: root.join("home"),
             protected: vec![root.join("claude"), root.join("codex"), root.join("temp"), root.join("antigravity")],
             running: Vec::new(),
+            protection: Default::default(),
         }
     }
 

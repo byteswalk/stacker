@@ -24,9 +24,10 @@ fn run_once(app: &tauri::AppHandle) {
     let outcome = super::scan::run().map(|scan| {
         let items: Vec<_> = scan
             .report
-            .projects
+            .shared
             .iter()
             .flat_map(|p| p.items.iter())
+            .chain(scan.report.sessions.iter().flat_map(|s| s.items.iter()))
             .filter(|item| item.recommended && item.blocked.is_none())
             .filter_map(|item| Some((item.clone(), scan.operations.get(&item.id)?.clone())))
             .collect();

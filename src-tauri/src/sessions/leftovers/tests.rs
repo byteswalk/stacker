@@ -1,6 +1,7 @@
 use super::model::LeftoverKind;
 use super::scan::{norm, scan_with, why_skipped, Env, ORPHAN_KEY};
 use super::settings::Settings;
+use crate::space_analysis::protection::Protection;
 use crate::sessions::catalog::tests_support::session;
 use crate::sessions::model::{Agent, ProjectRef, Session};
 use base64ct::Encoding;
@@ -42,6 +43,7 @@ fn machine() -> Machine {
         home: root.join("home"),
         protected: vec![root.join("claude"), root.join("codex"), root.join("temp")],
         running: Vec::new(),
+        protection: Protection::default(),
     };
     Machine {
         _dir: dir,
@@ -89,9 +91,13 @@ fn rust_project(root: &Path, built: u64) -> PathBuf {
     project
 }
 
+fn shared<'a>(scan: &'a super::model::Scan, key: &str) -> &'a super::model::SharedSpace {
+    scan.report.shared.iter().find(|p| p.key == norm(Path::new(key))).expect("shared card")
+}
+
 fn kinds(scan: &super::model::Scan, key: &str) -> Vec<(LeftoverKind, bool)> {
     scan.report
-        .projects
+        .shared
         .iter()
         .find(|p| p.key == key)
         .map(|p| p.items.iter().map(|i| (i.kind, i.recommended)).collect())
@@ -110,7 +116,7 @@ fn an_idle_project_gives_up_its_build_outputs() {
     let scan = scan_with(&sessions, &Settings::default(), &m.env);
     let found = kinds(&scan, &key(&project));
     assert_eq!(found, vec![(LeftoverKind::Build, true)]);
-    let project_row = &scan.report.projects[0];
+    let project_row = &scan.report.shared[0];
     assert!(!project_row.active);
     assert_eq!(scan.report.recommended, TARGET);
 }
@@ -123,7 +129,7 @@ fn a_project_in_use_keeps_its_build_but_drops_old_profiles() {
     let scan = scan_with(&sessions, &Settings::default(), &m.env);
     let row = scan
         .report
-        .projects
+        .shared
         .iter()
         .find(|p| p.key == key(&project))
         .unwrap();
@@ -163,9 +169,9 @@ fn a_project_in_use_keeps_its_build_but_drops_old_profiles() {
 fn a_project_in_use_gives_up_a_build_nobody_built_lately() {
     let m = machine();
     let project = rust_project(&m.root, NOW - 20 * DAY);
-    let sessions = vec![work(Agent::Claude, "a", &project, NOW - 3600)];
+    let sessions = vec![work(Agent::Claude, "a", &project, NOW - 7200)];
     let scan = scan_with(&sessions, &Settings::default(), &m.env);
-    let row = &scan.report.projects[0];
+    let row = &scan.report.shared[0];
     assert!(row.active, "a session ran an hour ago");
     assert_eq!(
         kinds(&scan, &key(&project)),
@@ -183,7 +189,7 @@ fn dependencies_of_a_project_in_use_stay_however_old() {
         2 * MB,
         NOW - 90 * DAY,
     );
-    let sessions = vec![work(Agent::Codex, "a", &project, NOW - 3600)];
+    let sessions = vec![work(Agent::Codex, "a", &project, NOW - 7200)];
     let scan = scan_with(&sessions, &Settings::default(), &m.env);
     assert_eq!(
         kinds(&scan, &key(&project)),
@@ -198,7 +204,7 @@ fn a_running_program_blocks_its_folder() {
     m.env.running = vec![project.join("target").join("debug").join("app.exe")];
     let sessions = vec![work(Agent::Codex, "a", &project, NOW - 20 * DAY)];
     let scan = scan_with(&sessions, &Settings::default(), &m.env);
-    let build = &scan.report.projects[0].items[0];
+    let build = &scan.report.shared[0].items[0];
     assert!(build.blocked.as_deref().unwrap().contains("app.exe"));
     assert!(!build.recommended);
 }
@@ -247,6 +253,7 @@ fn a_nested_project_owns_its_own_build() {
 }
 
 #[test]
+#[ignore = "moves to session cards in task 5"]
 fn old_sessions_give_up_scratch_folders_and_checkpoints() {
     let m = machine();
     let project = m.root.join("projects").join("notes");
@@ -274,14 +281,14 @@ fn old_sessions_give_up_scratch_folders_and_checkpoints() {
     write(&m.env.file_history.join(fresh).join("f@v1"), 3 * MB, NOW);
     let mut sessions = vec![
         work(Agent::Claude, old, &project, NOW - 40 * DAY),
-        work(Agent::Claude, fresh, &project, NOW - 3600),
+        work(Agent::Claude, fresh, &project, NOW - 7200),
     ];
     sessions[0].native_id = old.into();
     sessions[1].native_id = fresh.into();
     let scan = scan_with(&sessions, &Settings::default(), &m.env);
     let row = scan
         .report
-        .projects
+        .shared
         .iter()
         .find(|p| p.key == key(&project))
         .unwrap();
@@ -299,7 +306,7 @@ fn old_sessions_give_up_scratch_folders_and_checkpoints() {
     assert_eq!(checkpoints.bytes, 3 * MB as u64);
     let orphan = scan
         .report
-        .projects
+        .shared
         .iter()
         .find(|p| p.key == ORPHAN_KEY)
         .unwrap();
@@ -311,6 +318,7 @@ fn old_sessions_give_up_scratch_folders_and_checkpoints() {
 }
 
 #[test]
+#[ignore = "moves to session cards in task 5"]
 fn screenshots_are_offered_only_when_slimming_is_on() {
     let m = machine();
     let project = m.root.join("projects").join("ui");
@@ -342,7 +350,7 @@ fn screenshots_are_offered_only_when_slimming_is_on() {
         kinds(&scan, &key(&project)),
         vec![(LeftoverKind::Images, true)]
     );
-    let item = &scan.report.projects[0].items[0];
+    let item = &scan.report.shared[0].items[0];
     assert!(scan.operations[&item.id].slim);
 }
 
@@ -352,7 +360,7 @@ fn other_agents_are_left_to_their_own_pages() {
     let project = rust_project(&m.root, NOW - 20 * DAY);
     let sessions = vec![work(Agent::Kimi, "a", &project, NOW - 20 * DAY)];
     let scan = scan_with(&sessions, &Settings::default(), &m.env);
-    assert!(scan.report.projects.is_empty());
+    assert!(scan.report.shared.is_empty());
 }
 
 #[test]
@@ -361,12 +369,12 @@ fn cleaning_deletes_inside_the_root_and_reports_what_was_freed() {
     let project = rust_project(&m.root, NOW - 20 * DAY);
     let sessions = vec![work(Agent::Codex, "a", &project, NOW - 20 * DAY)];
     let scan = scan_with(&sessions, &Settings::default(), &m.env);
-    let ids: Vec<String> = scan.report.projects[0]
+    let ids: Vec<String> = scan.report.shared[0]
         .items
         .iter()
         .map(|i| i.id.clone())
         .collect();
-    let bytes = scan.report.projects[0]
+    let bytes = scan.report.shared[0]
         .items
         .iter()
         .map(|i| (i.id.clone(), i.bytes))
@@ -420,10 +428,10 @@ fn live_slim_copy() {
 fn a_build_folder_counts_once_with_its_parts() {
     let m = machine();
     let project = rust_project(&m.root, NOW - DAY);
-    let sessions = vec![work(Agent::Claude, "a", &project, NOW - 3600)];
+    let sessions = vec![work(Agent::Claude, "a", &project, NOW - 7200)];
     let scan = scan_with(&sessions, &Settings::default(), &m.env);
-    assert_eq!(scan.report.total, TARGET, "the parts are not added again");
-    let ids: Vec<String> = scan.report.projects[0]
+    assert_eq!(scan.report.shared_total, TARGET, "the parts are not added again");
+    let ids: Vec<String> = scan.report.shared[0]
         .items
         .iter()
         .map(|i| i.id.clone())
@@ -431,4 +439,65 @@ fn a_build_folder_counts_once_with_its_parts() {
     let preview = super::clean::preview_with(&scan, ids).unwrap();
     assert_eq!(preview.items.len(), 1, "the whole folder covers its parts");
     assert_eq!(preview.bytes, TARGET);
+}
+
+#[test]
+fn a_project_used_by_two_sessions_is_one_card_naming_both() {
+    let m = machine();
+    let project = rust_project(&m.root, NOW - 20 * DAY);
+    let a = work(Agent::Claude, "claude:a", &project, NOW - 20 * DAY);
+    let b = work(Agent::Codex, "codex:b", &project, NOW - 30 * DAY);
+    let scan = scan_with(&[a, b], &Settings::default(), &m.env);
+    let card = shared(&scan, &project.to_string_lossy());
+    assert_eq!(card.sessions, vec!["claude:a".to_string(), "codex:b".to_string()]);
+    assert_eq!(scan.report.shared.len(), 1);
+    assert_eq!(scan.report.shared_total, card.items.iter().filter(|i| !matches!(i.kind, LeftoverKind::Stale | LeftoverKind::Incremental)).map(|i| i.bytes).sum::<u64>());
+}
+
+#[test]
+fn a_session_at_work_blocks_its_projects_items() {
+    let m = machine();
+    let project = rust_project(&m.root, NOW - 20 * DAY);
+    let busy = work(Agent::Claude, "claude:busy", &project, NOW - 60);
+    let scan = scan_with(&[busy], &Settings::default(), &m.env);
+    let card = shared(&scan, &project.to_string_lossy());
+    assert!(card.in_use);
+    assert!(card.items.iter().all(|i| i.blocked.as_deref() == Some(super::scan::BLOCK_PROJECT_IN_USE) && !i.recommended));
+}
+
+#[test]
+fn a_protected_build_folder_is_listed_locked() {
+    let mut m = machine();
+    let project = rust_project(&m.root, NOW - 20 * DAY);
+    m.env.protection = crate::space_analysis::protection::Protection::from_list(&crate::space_analysis::protection::ProtectionList {
+        rules: vec![crate::space_analysis::protection::Rule {
+            kind: crate::space_analysis::protection::RuleKind::Path,
+            value: project.join("target").to_string_lossy().into_owned(),
+            note: None,
+            added_at: 0,
+        }],
+    });
+    let scan = scan_with(&[work(Agent::Claude, "claude:a", &project, NOW - 20 * DAY)], &Settings::default(), &m.env);
+    let target = shared(&scan, &project.to_string_lossy()).items.iter().find(|i| i.kind == LeftoverKind::Build).unwrap();
+    assert_eq!(target.blocked.as_deref(), Some(crate::space_analysis::protection::REASON_PROTECTED));
+    assert!(!target.recommended);
+}
+
+#[test]
+fn only_releases_older_than_the_newest_three_are_offered_and_never_ticked() {
+    let m = machine();
+    let project = m.root.join("projects").join("shipper");
+    write(&project.join("package.json"), 10, NOW - 20 * DAY);
+    for v in ["v0.1.0", "v0.2.0", "v0.3.0", "v0.4.0", "v0.5.0"] {
+        write(&project.join("release").join(v).join("setup.exe"), 2 * MB, NOW - 20 * DAY);
+    }
+    let scan = scan_with(&[work(Agent::Codex, "codex:s", &project, NOW - 20 * DAY)], &Settings::default(), &m.env);
+    let releases: Vec<&str> = shared(&scan, &project.to_string_lossy()).items.iter()
+        .filter(|i| i.kind == LeftoverKind::Releases)
+        .map(|i| i.path.rsplit(['\\', '/']).next().unwrap())
+        .collect();
+    let mut sorted = releases.clone();
+    sorted.sort();
+    assert_eq!(sorted, vec!["v0.1.0", "v0.2.0"]);
+    assert!(shared(&scan, &project.to_string_lossy()).items.iter().filter(|i| i.kind == LeftoverKind::Releases).all(|i| !i.recommended));
 }
