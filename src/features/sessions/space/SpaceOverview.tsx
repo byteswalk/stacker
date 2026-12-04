@@ -29,7 +29,7 @@ export function SpaceOverview({ report }: { report: SpaceReport }) {
       <div className="sp-agents">
         {report.agents.map((a) => {
           const [name, cls] = NAMES[a.agent] ?? [a.agent, ""];
-          const share = a.bytes ? Math.round((a.imageBytes / a.bytes) * 100) : 0;
+          const share = a.bytes ? Math.min(100, Math.round((a.imageBytes / a.bytes) * 100)) : 0;
           return <div key={a.agent}>
             <small><span className={`sp-av sm ${cls}`}>{cls.toUpperCase()}</span>{name}</small>
             <b>{bytes(a.bytes)}</b>

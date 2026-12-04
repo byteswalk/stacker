@@ -83,6 +83,17 @@ impl Env {
     }
 }
 
+/// Image sizes are counted in the decompressed stream; a `.zst` transcript holds them at about
+/// 3/4 of that (base64 barely compresses) and never more than the file itself.
+pub(super) fn on_disk(path: &Path, bytes: u64, estimate: u64) -> (u64, u64) {
+    if !crate::sessions::rollout::is_zst(path) {
+        return (bytes, estimate);
+    }
+    let cap = std::fs::metadata(path).map(|m| m.len()).unwrap_or(u64::MAX);
+    let scale = |n: u64| (n / 4 * 3).min(cap);
+    (scale(bytes), scale(estimate))
+}
+
 pub(super) fn norm(path: &Path) -> String {
     let text = path.to_string_lossy().replace('/', "\\");
     text.strip_prefix("\\\\?\\")
@@ -540,10 +551,11 @@ pub fn scan_with(sessions: &[Session], settings: &Settings, env: &Env) -> Scan {
                 .collect();
             for t in &transcripts {
                 let f = super::image_cache::images_in(t);
-                found.bytes += f.bytes;
+                let (bytes, estimate) = on_disk(t, f.bytes, f.estimate);
+                found.bytes += bytes;
                 found.images += f.images;
                 found.shrinkable += f.shrinkable;
-                found.estimate += f.estimate;
+                found.estimate += estimate;
             }
             if found.shrinkable > 0 {
                 builder.push(
@@ -625,7 +637,7 @@ pub fn scan_with(sessions: &[Session], settings: &Settings, env: &Env) -> Scan {
             updated_at: s.updated_at,
             in_use,
             record_bytes: s.bytes,
-            image_bytes: found.bytes,
+            image_bytes: found.bytes.min(s.bytes),
             images: found.images,
             brain_bytes,
             archivable: !in_use && matches!(s.agent, Agent::Claude | Agent::Codex),

@@ -649,3 +649,17 @@ fn an_item_protected_after_the_preview_is_not_deleted() {
     assert_eq!(job.items[0].status, "failed");
     assert_eq!(job.items[0].detail, REASON_PROTECTED);
 }
+
+#[test]
+fn image_sizes_of_a_compressed_record_never_exceed_the_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let zst = dir.path().join("r.jsonl.zst");
+    fs::write(&zst, zstd::encode_all(&b"x"[..], 3).unwrap()).unwrap();
+    let size = fs::metadata(&zst).unwrap().len();
+    assert_eq!(super::scan::on_disk(&zst, 4_000_000, 8_000), (size, size));
+    let plain = dir.path().join("r.jsonl");
+    fs::write(&plain, "x").unwrap();
+    assert_eq!(super::scan::on_disk(&plain, 4_000_000, 8_000), (4_000_000, 8_000));
+    fs::write(&zst, vec![0u8; 1000]).unwrap();
+    assert_eq!(super::scan::on_disk(&zst, 400, 40), (300, 30));
+}

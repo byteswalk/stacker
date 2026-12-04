@@ -42,7 +42,7 @@ export function SpacePanel() {
   useEffect(() => { void load(false); }, [load]);
 
   const lit = useMemo(() => (report && focus ? related(report, focus) : null), [report, focus]);
-  const stateOf = (key: string): "" | "on" | "dim" => (!lit ? "" : key === focus ? "on" : lit.has(key) ? "" : "dim");
+  const stateOf = (key: string): "" | "on" | "dim" | "rel" => (!lit ? "" : key === focus ? "on" : lit.has(key) ? "rel" : "dim");
   const sharedBytes = useMemo(() => new Map(report?.shared.map((p) => [p.key, p.items.filter((i) => i.kind !== "stale" && i.kind !== "incremental").reduce((n, i) => n + i.bytes, 0)]) ?? []), [report]);
 
   const shared = useMemo(() => {

@@ -424,6 +424,7 @@
 .a .sp-card:hover{border-color:color-mix(in srgb,var(--tx) 25%,transparent);transform:translateY(-1px)}
 .a .sp-card.dim{opacity:.3}
 .a .sp-card.on{border-color:var(--blue);box-shadow:0 0 0 3px color-mix(in srgb,var(--blue) 18%,transparent)}
+.a .sp-card.rel{border-color:color-mix(in srgb,var(--blue) 55%,var(--bd));box-shadow:0 0 0 2px color-mix(in srgb,var(--blue) 45%,transparent)}
 .a .sp-card.sel{border-color:var(--sp-amber);box-shadow:0 0 0 3px color-mix(in srgb,var(--sp-shared) 22%,transparent)}
 .a .sp-chk{position:absolute;top:12px;right:12px}
 .a .sp-card header{display:flex;gap:9px;align-items:center;padding-right:26px;min-width:0}

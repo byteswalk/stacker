@@ -6,7 +6,7 @@ import { CardCheck } from "./CardCheck";
 
 const AV: Record<string, string> = { claude: "cc", codex: "cx", antigravity: "ag" };
 
-type Props = { card: SessionSpace; sharedBytes: number; state: "" | "on" | "dim"; picked: Set<string>; verdicts: AiVerdict[]; onFocus: () => void; onTick: () => void; onOpen: () => void; onArchive: () => void };
+type Props = { card: SessionSpace; sharedBytes: number; state: "" | "on" | "dim" | "rel"; picked: Set<string>; verdicts: AiVerdict[]; onFocus: () => void; onTick: () => void; onOpen: () => void; onArchive: () => void };
 
 export function SessionCard({ card, sharedBytes, state, picked, verdicts, onFocus, onTick, onOpen, onArchive }: Props) {
   const { tr } = useI18n();
@@ -27,11 +27,11 @@ export function SessionCard({ card, sharedBytes, state, picked, verdicts, onFocu
     </header>
     <div className="sp-mid"><span className="sp-big sm">{bytes(own)}</span><small className="muted">{tr("自己的")}</small></div>
     <div className="sp-bar">
-      <i className="k-record" style={{ width: `${((card.recordBytes - card.imageBytes) / own) * 100}%` }} />
+      <i className="k-record" style={{ width: `${(Math.max(0, card.recordBytes - card.imageBytes) / own) * 100}%` }} />
       <i className="k-images" style={{ width: `${(card.imageBytes / own) * 100}%` }} />
       <i className="k-brain" style={{ width: `${(card.brainBytes / own) * 100}%` }} />
     </div>
-    <small className="muted">{tr("对话记录")} {bytes(card.recordBytes - card.imageBytes)}{card.imageBytes > 0 && <> · {tr("截图")} {bytes(card.imageBytes)}</>}{card.brainBytes > 0 && <> · {tr("工作文件")} {bytes(card.brainBytes)}</>}</small>
+    <small className="muted">{tr("对话记录")} {bytes(Math.max(0, card.recordBytes - card.imageBytes))}{card.imageBytes > 0 && <> · {tr("截图")} {bytes(card.imageBytes)}</>}{card.brainBytes > 0 && <> · {tr("工作文件")} {bytes(card.brainBytes)}</>}</small>
     <div className="sp-tags">
       {card.inUse && <span className="sp-pill warn"><i className="ti ti-player-play" /> {tr("正在进行，不能清理")}</span>}
       {sharedBytes > 0 && <span className="sp-pill mut"><i className="ti ti-link" /> {tr("用到共用")} {bytes(sharedBytes)}</span>}

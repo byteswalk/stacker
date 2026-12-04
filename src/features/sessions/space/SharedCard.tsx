@@ -7,7 +7,7 @@ import { CardCheck } from "./CardCheck";
 const AV: Record<string, string> = { claude: "cc", codex: "cx", antigravity: "ag" };
 const daysAgo = (t: number) => Math.max(0, Math.floor((Date.now() / 1000 - t) / 86400));
 
-type Props = { card: SharedSpace; state: "" | "on" | "dim"; picked: Set<string>; verdicts: AiVerdict[]; onFocus: () => void; onTick: () => void; onOpen: () => void };
+type Props = { card: SharedSpace; state: "" | "on" | "dim" | "rel"; picked: Set<string>; verdicts: AiVerdict[]; onFocus: () => void; onTick: () => void; onOpen: () => void };
 
 export function SharedCard({ card, state, picked, verdicts, onFocus, onTick, onOpen }: Props) {
   const { tr } = useI18n();
