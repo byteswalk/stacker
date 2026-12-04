@@ -30,6 +30,7 @@ pub const EVENT: &str = "low-space-cleaned";
 pub const PROGRESS_EVENT: &str = "low-space-progress";
 
 const HISTORY_TITLE: &str = "空间不足自动清理";
+const PROTECTION_UNREADABLE: &str = "保护名单读取失败，这个磁盘本轮没有清理";
 const NO_ADMIN: &str = "Windows 系统临时目录需要管理员权限，没有清理";
 
 static BUSY: AtomicBool = AtomicBool::new(false);
@@ -221,6 +222,29 @@ fn clean(app: &tauri::AppHandle, low: Vec<DiskSpace>, threshold_percent: u8, man
                 cancelling: false,
             }),
         );
+        let protection = match crate::space_analysis::protection::current() {
+            Ok(protection) => protection,
+            Err(error) => {
+                log::warn!("low-space cleanup skipped {}: {error}", disk.root);
+                let now = crate::sessions::now();
+                let record = RunRecord {
+                    drive: disk.root.clone(),
+                    at: now,
+                    finished_at: now,
+                    total: disk.total,
+                    free_before: disk.free,
+                    free_after: disk.free,
+                    freed: 0,
+                    manual,
+                    steps: Vec::new(),
+                    notes: vec![PROTECTION_UNREADABLE.into()],
+                    cancelled: false,
+                };
+                settings::remember(record.clone());
+                let _ = app.emit(EVENT, &record);
+                continue;
+            }
+        };
         let on_progress = Box::new(move |progress: Progress| set_running(app, Some(progress)));
         let mut source = System::new(
             disk.root.clone(),
@@ -228,9 +252,16 @@ fn clean(app: &tauri::AppHandle, low: Vec<DiskSpace>, threshold_percent: u8, man
             &env,
             on_progress,
             &cancel_requested,
+            protection,
         );
         let now = crate::sessions::now();
         let mut record = run::run_disk(&disk, threshold_percent, manual, now, &mut source);
+        let skipped = source.skipped_protected();
+        if skipped > 0 {
+            record
+                .notes
+                .push(format!("{skipped} 项在保护名单里，已跳过"));
+        }
         let system_temp_here = run::system_temp().is_some_and(|temp| {
             find::disk_of(&temp, &roots).is_some_and(|d| same_root(d, &disk.root))
         });

@@ -6,6 +6,7 @@ use super::model::{
     Candidate, DiskSpace, ItemRecord, Progress, Removal, RunRecord, Step, StepRecord,
 };
 use super::remove::{self, Removed};
+use crate::space_analysis::protection::{self, Protection};
 use std::cell::Cell;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -122,6 +123,17 @@ pub fn run_disk(
     }
 }
 
+/// Drops what the protection list covers, and says how many went.
+pub fn screen(candidates: Vec<Candidate>, protection: &Protection) -> (Vec<Candidate>, usize) {
+    let before = candidates.len();
+    let kept: Vec<Candidate> = candidates
+        .into_iter()
+        .filter(|c| !protection.is_protected(&c.path))
+        .collect();
+    let skipped = before - kept.len();
+    (kept, skipped)
+}
+
 /// How often the entries of one temporary folder are reported while they go.
 const ENTRY_REPORT_EVERY: Duration = Duration::from_millis(250);
 
@@ -134,6 +146,10 @@ pub struct System<'a> {
     pub on_progress: Box<dyn Fn(Progress) + 'a>,
     pub cancel: &'a dyn Fn() -> bool,
     projects: Option<HashMap<Step, Vec<Candidate>>>,
+    /// The protection list as the run started; each removal reads it again.
+    protection: Protection,
+    /// Candidates the protection list kept out.
+    skipped: Cell<usize>,
     /// Free bytes at the start and the goal, from `begin`.
     meter: Cell<(u64, u64)>,
     reported: Cell<Option<Instant>>,
@@ -146,6 +162,7 @@ impl<'a> System<'a> {
         env: &'a Env,
         on_progress: Box<dyn Fn(Progress) + 'a>,
         cancel: &'a dyn Fn() -> bool,
+        protection: Protection,
     ) -> Self {
         Self {
             disk,
@@ -154,9 +171,15 @@ impl<'a> System<'a> {
             on_progress,
             cancel,
             projects: None,
+            protection,
+            skipped: Cell::new(0),
             meter: Cell::new((0, 0)),
             reported: Cell::new(None),
         }
+    }
+
+    pub fn skipped_protected(&self) -> usize {
+        self.skipped.get()
     }
 
     fn report(&self, step: Step, item: Option<&Path>, label: Option<&str>) {
@@ -229,12 +252,23 @@ impl Source for System<'_> {
             }
             _ => {}
         }
+        let (found, skipped) = screen(found, &self.protection);
+        self.skipped.set(self.skipped.get() + skipped);
         let mut found = find::without_nested(found);
         find::order(&mut found);
         found
     }
 
     fn remove(&self, candidate: &Candidate) -> Removed {
+        // Read again right before it goes: a protection added mid-run still holds, and a
+        // list that cannot be read lets nothing go.
+        let free_to_go = protection::current().is_ok_and(|p| !p.is_protected(&candidate.path));
+        if !free_to_go {
+            return Removed {
+                bytes: 0,
+                reason: Some(protection::REASON_PROTECTED),
+            };
+        }
         let env = self.env;
         let idle = match candidate.removal {
             Removal::OldEntries(idle) => idle,

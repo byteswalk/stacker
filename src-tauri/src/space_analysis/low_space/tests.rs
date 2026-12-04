@@ -827,6 +827,7 @@ fn a_low_disk_loses_build_output_caches_and_old_temporary_files_and_nothing_else
         &env,
         Box::new(|_| {}),
         &|| false,
+        Default::default(),
     );
     let record = run::run_disk(&low, 5, true, env.guard.now, &mut source);
 
@@ -896,6 +897,7 @@ fn live_low_space_plan() {
             &env,
             Box::new(|_| {}),
             &|| false,
+            crate::space_analysis::protection::current().unwrap_or_default(),
         );
         for step in Step::ALL {
             let found = source.candidates(step);
@@ -916,4 +918,36 @@ fn live_low_space_plan() {
         }
         println!("  took {:?}", started.elapsed());
     }
+}
+
+#[test]
+fn protected_candidates_are_screened_out_and_counted() {
+    use crate::space_analysis::protection::{Protection, ProtectionList, Rule, RuleKind};
+    let make = |path: &str| Candidate {
+        step: Step::Caches,
+        path: std::path::PathBuf::from(path),
+        removal: Removal::Contents,
+        bytes: 10,
+        label: "x".into(),
+        newest: 0,
+    };
+    let protection = Protection::from_list(&ProtectionList {
+        rules: vec![Rule {
+            kind: RuleKind::Path,
+            value: r"D:\keep".into(),
+            note: None,
+            added_at: 0,
+        }],
+    });
+    let (kept, skipped) = run::screen(
+        vec![
+            make(r"D:\keep\target"),
+            make(r"D:\other\target"),
+            make(r"D:\"),
+        ],
+        &protection,
+    );
+    assert_eq!(kept.len(), 1);
+    assert_eq!(kept[0].path, std::path::PathBuf::from(r"D:\other\target"));
+    assert_eq!(skipped, 2);
 }
