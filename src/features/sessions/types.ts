@@ -126,6 +126,8 @@ export const ERRORS: Record<string, string> = {
   E_NO_EXTENSION: "没有找到插件文件夹。",
   E_NO_BODY: "Stacker 还没有这条对话的正文。",
   E_SUMMARY_BUSY: "已有网页对话摘要正在生成，请等待完成。",
+  E_PROTECTION_DAMAGED: "保护名单读不出来，这次什么都没清理。",
+  "spaceAnalysis.cleanup.reason.protected": "在保护名单里，已跳过",
   E_DISTILL_BUSY: "已有提炼任务正在执行，请等待完成或取消。",
 };
 

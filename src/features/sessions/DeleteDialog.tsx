@@ -13,7 +13,7 @@ const MODES: { value: DeleteMode; label: string; hint: string }[] = [
 
 const JOB_STATE: Record<string, string> = { running: "执行中", completed: "已完成", failed: "部分失败", cancelled: "已取消" };
 
-export function DeleteDialog({ ids, onClose }: { ids: string[]; onClose: (changed: boolean) => void }) {
+export function DeleteDialog({ ids, onClose, note }: { ids: string[]; onClose: (changed: boolean) => void; note?: string }) {
   const { tr: t } = useI18n();
   const [mode, setMode] = useState<DeleteMode>("slim_export");
   const [preview, setPreview] = useState<DeletePreview | null>(null);
@@ -61,6 +61,7 @@ export function DeleteDialog({ ids, onClose }: { ids: string[]; onClose: (change
 
   return <Modal wide title={t("删除会话")} icon="ti-trash" onClose={running ? undefined : () => onClose(!!job)} footer={footer}>
     {!job ? <div className="session-delete">
+      {note && <p className="session-note"><i className="ti ti-info-circle" /> {note}</p>}
       <div className="session-modes" role="radiogroup">
         {MODES.map((m) => <label key={m.value} className={`session-mode ${mode === m.value ? "on" : ""}`}>
           <input type="radio" name="delete-mode" checked={mode === m.value} onChange={() => setMode(m.value)} />
