@@ -471,7 +471,7 @@ pub(crate) static CLIS: &[CliSpec] = &[
             "opencode.ps1",
         ],
         npm_package: Some("opencode-ai"),
-        winget_id: Some("SST.opencode"),
+        winget_id: Some("Anomaly.OpenCode"),
         install_url: "https://opencode.ai/docs/",
         docs_url: "https://opencode.ai/docs/cli/",
     },
@@ -774,7 +774,7 @@ pub(crate) static PRODUCTS: &[ProductSpec] = &[
         desktop: DesktopSlot::App(DesktopSpec {
                 name: "OpenCode 桌面端",
                 description: "OpenCode 图形化客户端，用于管理会话并开展项目协作。",
-                winget_id: Some("SST.OpenCodeDesktop"),
+                winget_id: Some("Anomaly.OpenCode.Desktop"),
                 winget_source: None,
                 appx_names: &[],
                 install_url: "https://opencode.ai/download",
@@ -943,7 +943,7 @@ pub(crate) static PRODUCTS: &[ProductSpec] = &[
         cli_note: None,
         desktop: DesktopSlot::App(DesktopSpec {
             name: "Qoder 桌面端",
-            description: "以编程智能体为核心的新版 Qoder Windows 桌面应用。",
+            description: "以编程智能体为核心的新版 Qoder Windows 桌面应用（安装时会弹出官方安装窗口，按提示完成即可）。",
             winget_id: None,
             winget_source: None,
             appx_names: &[],
@@ -978,7 +978,7 @@ pub(crate) static PRODUCTS: &[ProductSpec] = &[
         cli_note: Some("中国版自带命令 qodercn（npm 包 @qodercn-ai/qoderclicn），和国际版的 qoder 是两个程序。"),
         desktop: DesktopSlot::App(DesktopSpec {
             name: "Qoder 桌面端（中国版）",
-            description: "以编程智能体为核心的新版 Qoder Windows 桌面应用。",
+            description: "以编程智能体为核心的新版 Qoder Windows 桌面应用（安装时会弹出官方安装窗口，按提示完成即可）。",
             winget_id: None,
             winget_source: None,
             appx_names: &[],
@@ -1085,13 +1085,26 @@ pub(crate) static PRODUCTS: &[ProductSpec] = &[
         docs_url: "https://www.deepseek.com/harness/",
         cli: CliSlot::Shared("dsh"),
         cli_note: None,
-        desktop: DesktopSlot::Unavailable {
+        desktop: DesktopSlot::App(DesktopSpec {
             name: "DeepSeek Harness 桌面端",
-            description: "官方不提供独立桌面端；本地 Web 工作台随 CLI 提供，用「打开 Web 工作台」启动。",
-            url: "https://www.deepseek.com/harness/",
-        },
+            description: "DeepSeek Harness Windows 桌面应用，内置 dsh 运行时与本地工作台。",
+            winget_id: None,
+            winget_source: None,
+            appx_names: &[],
+            install_url: "https://www.deepseek.com/harness/",
+            docs_url: "https://deepseek-harness.github.io/deepseek-harness/",
+            keywords: &["deepseek harness"],
+            excludes: &["cli"],
+            install_unavailable_reason: None,
+            reject_sibling_files: &[],
+        }),
         workbench_command: Some("dsh web"),
-        data_dirs: &[home(".deepseek"), roaming("DeepSeek Harness"), local("DeepSeekHarness")],
+        data_dirs: &[
+            home(".deepseek"),
+            roaming("DeepSeek Harness"),
+            local("DeepSeekHarness"),
+            local("@deepseek-aidsh-desktop-updater"),
+        ],
     },
     ProductSpec {
         id: "openclaw",
@@ -1144,7 +1157,7 @@ pub(crate) static PRODUCTS: &[ProductSpec] = &[
         cli_note: None,
         desktop: DesktopSlot::App(DesktopSpec {
                 name: "Hermes 桌面端",
-                description: "Hermes 原生桌面应用，与 CLI 共用智能体运行时、配置、会话和技能。",
+                description: "Hermes 原生桌面应用，与 CLI 共用智能体运行时、配置、会话和技能（安装时会弹出官方安装窗口，点击 Install 后等待完成即可）。",
                 winget_id: None,
                 winget_source: None,
                 appx_names: &[],
@@ -1352,7 +1365,7 @@ pub(crate) static PRODUCTS: &[ProductSpec] = &[
         cli_note: None,
         desktop: DesktopSlot::App(DesktopSpec {
             name: "MiniMax Code 桌面端（国际版）",
-            description: "MiniMax Code 国际版桌面智能体，通过 Microsoft Store 安装。",
+            description: "MiniMax Code 国际版桌面智能体，通过 Microsoft Store 安装（需将 Windows 系统区域设为非中国区，否则可从官网下载安装包）。",
             winget_id: Some("XPDFFNR4R84TGC"),
             winget_source: Some("msstore"),
             appx_names: &[],
@@ -1450,9 +1463,9 @@ pub(crate) static PRODUCTS: &[ProductSpec] = &[
             appx_names: &[],
             install_url: "https://agnes-ai.cn/agnescode",
             docs_url: "https://agnes-ai.cn/agnescode",
-            // This edition ships under the publisher's own name: the installer's product
-            // name, its folder and its executable are all "爱思办公".
-            keywords: &["爱思办公"],
+            // 1.x China builds registered as "爱思办公"; 2.0.0+ registers as "AgnesCode" in the
+            // same folder as the global edition and is told apart via resources/app-update.yml.
+            keywords: &["爱思办公", "agnes"],
             excludes: &[],
             install_unavailable_reason: None,
             reject_sibling_files: &[],
@@ -1640,6 +1653,14 @@ pub(crate) fn direct_desktop_installer(
             silent_args: &["/S"],
             signed: true,
         }),
+        // Signed by Hangzhou DeepSeek Artificial Intelligence Co., Ltd.; electron-builder NSIS.
+        Vendor::DeepSeekHarness => Some(DirectDesktopInstaller {
+            source: InstallerSource::ElectronManifest {
+                manifest_url: DEEPSEEK_HARNESS_DESKTOP_MANIFEST,
+            },
+            silent_args: &["/S"],
+            signed: true,
+        }),
         // Third-party open-source pi desktop app; its Windows installer is not signed.
         Vendor::Pi => Some(DirectDesktopInstaller {
             source: InstallerSource::ElectronRelease {
@@ -1651,6 +1672,10 @@ pub(crate) fn direct_desktop_installer(
         _ => None,
     }
 }
+
+/// DeepSeek Harness stable desktop feed, as its `resources/app-update.yml` reads it.
+pub(crate) const DEEPSEEK_HARNESS_DESKTOP_MANIFEST: &str =
+    "https://download.deepseek.com/dsh-desk/feeds/win-x64/stable.yml";
 
 /// MiniMax Code's (China) electron-builder feed, as its updater logs it.
 pub(crate) const MINIMAX_CN_DESKTOP_FEED: &str =
@@ -1816,14 +1841,15 @@ mod tests {
     }
 
     #[test]
-    fn agnes_editions_are_told_apart_by_the_name_each_one_registers() {
+    fn agnes_editions_match_legacy_and_unified_registration_names() {
         let cn = spec_by_id("agnes-cn").unwrap();
         let global = spec_by_id("agnes-global").unwrap();
-        // The China build installs under the publisher's own name, the international one
-        // under the product name, so one installation never lights up both cards.
+        // 1.x China builds installed as "爱思办公"; 2.0.0+ uses "AgnesCode" for both editions
+        // and detect_desktop_for separates them by resources/app-update.yml.
         assert!(desktop_matches(&cn.desktop, "爱思办公 1.0.67"));
-        assert!(!desktop_matches(&cn.desktop, "Agnes Code 1.0.67"));
+        assert!(desktop_matches(&cn.desktop, "AgnesCode 2.0.0"));
         assert!(desktop_matches(&global.desktop, "Agnes Code 1.0.67"));
+        assert!(desktop_matches(&global.desktop, "AgnesCode 2.0.0"));
         assert!(!desktop_matches(&global.desktop, "爱思办公 1.0.67"));
         // Neither edition ships a CLI.
         assert_eq!(cn.cli_id, None);

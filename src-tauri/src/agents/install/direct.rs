@@ -133,18 +133,80 @@ pub(crate) struct ElectronRelease {
     pub(crate) sha512: String,
 }
 
-/// Reads the top-level `version`, `path` and `sha512` of an electron-builder `latest.yml`.
+/// Reads the `version`, `path` and `sha512` of an electron-builder `latest.yml` / `stable.yml`.
+/// Handles YAML folded/literal scalars (`>-`, `>`, `|-`, `|`, used by DeepSeek Harness) and falls
+/// back to the first `files:` entry (`url` / `sha512`) when top-level `path` or `sha512` is
+/// omitted (Agnes Code 2.0.0+ publishes `files:` only).
 pub(crate) fn parse_latest_yml(text: &str) -> Option<ElectronRelease> {
-    let top = |key: &str| {
-        text.lines()
-            .find_map(|line| line.strip_prefix(key)?.strip_prefix(':'))
-            .map(|value| value.trim().trim_matches(['\'', '"']).to_string())
-            .filter(|value| !value.is_empty())
+    let clean = |value: &str| {
+        let value = value.trim().trim_matches(['\'', '"']).to_string();
+        (!value.is_empty()).then_some(value)
     };
+    let is_block_scalar = |value: &str| matches!(value.trim(), ">-" | ">" | "|-" | "|");
+    let top = |key: &str| {
+        let mut lines = text.lines();
+        while let Some(line) = lines.next() {
+            let Some(rest) = line.strip_prefix(key).and_then(|s| s.strip_prefix(':')) else {
+                continue;
+            };
+            if is_block_scalar(rest) {
+                let mut folded = String::new();
+                for next in lines.by_ref() {
+                    if !next.starts_with([' ', '\t']) {
+                        break;
+                    }
+                    let piece = next.trim();
+                    if !piece.is_empty() {
+                        folded.push_str(piece);
+                    }
+                }
+                return clean(&folded);
+            }
+            return clean(rest);
+        }
+        None
+    };
+    let (mut first_url, mut first_sha512) = (None, None);
+    let mut in_files = false;
+    let mut in_first_item = false;
+    for line in text.lines() {
+        if !line.starts_with([' ', '\t']) {
+            in_files = line.trim_end() == "files:";
+            in_first_item = false;
+            continue;
+        }
+        if !in_files {
+            continue;
+        }
+        let trimmed = line.trim();
+        if let Some(rest) = trimmed.strip_prefix('-') {
+            if in_first_item {
+                break;
+            }
+            in_first_item = true;
+            let rest = rest.trim();
+            if let Some(value) = rest.strip_prefix("url:").and_then(clean) {
+                first_url = Some(value);
+            } else if let Some(value) = rest.strip_prefix("sha512:").and_then(clean) {
+                first_sha512 = Some(value);
+            }
+        } else if in_first_item {
+            if first_url.is_none() {
+                if let Some(value) = trimmed.strip_prefix("url:").and_then(clean) {
+                    first_url = Some(value);
+                }
+            }
+            if first_sha512.is_none() {
+                if let Some(value) = trimmed.strip_prefix("sha512:").and_then(clean) {
+                    first_sha512 = Some(value);
+                }
+            }
+        }
+    }
     Some(ElectronRelease {
         version: top("version")?,
-        file_name: top("path")?,
-        sha512: top("sha512")?,
+        file_name: top("path").or(first_url)?,
+        sha512: top("sha512").or(first_sha512)?,
     })
 }
 
@@ -178,6 +240,11 @@ pub(crate) fn read_release_info(url: &str) -> Result<String, String> {
 
 pub(crate) fn electron_release_latest(base_url: &str) -> Result<ElectronRelease, String> {
     let text = read_release_info(&format!("{base_url}/latest.yml"))?;
+    parse_latest_yml(&text).ok_or_else(|| "发布信息格式无法识别".into())
+}
+
+pub(crate) fn electron_manifest_latest(manifest_url: &str) -> Result<ElectronRelease, String> {
+    let text = read_release_info(manifest_url)?;
     parse_latest_yml(&text).ok_or_else(|| "发布信息格式无法识别".into())
 }
 
@@ -609,7 +676,7 @@ pub(crate) fn run_downloaded_desktop_installer(
         emit_progress(
             window,
             format!(
-                "{0} 安装程序没有静默模式，请在弹出的 {0} 窗口中点击安装并等待完成…",
+                "{0} 安装程序不支持静默安装，已打开官方安装窗口：请按窗口提示点击「安装 / Install」并等待完成（完成后 Stacker 会自动检测状态）…",
                 spec.desktop.name
             ),
         );
@@ -625,7 +692,7 @@ pub(crate) fn run_downloaded_desktop_installer(
             emit_progress(
                 window,
                 format!(
-                    "{0} 安装程序拒绝静默安装（退出代码 {code}），已改为打开安装窗口，请在 {0} 窗口中完成安装…",
+                    "{0} 安装程序不支持静默安装（退出代码 {code}），已为你打开官方安装窗口：请按窗口提示点击下一步完成安装（完成后 Stacker 会自动检测状态）…",
                     spec.desktop.name
                 ),
             );
@@ -816,6 +883,23 @@ mod tests {
         assert_eq!(release.file_name, "PI-Desktop-Setup-0.15.0.exe");
         assert_eq!(release.sha512, "+IXh/q==");
         assert!(parse_latest_yml("files: []").is_none());
+
+        // Agnes Code 2.0.0 omits top-level `path` and `sha512`, keeping them under `files:`.
+        let files_only = "version: 2.0.0\nfiles:\n  - url: AgnesCode-Setup.exe\n    sha512: CS0aSZ==\n    size: 279599760\nreleaseDate: '2026-12-01T15:21:03.084Z'\n";
+        let agnes = parse_latest_yml(files_only).unwrap();
+        assert_eq!(agnes.version, "2.0.0");
+        assert_eq!(agnes.file_name, "AgnesCode-Setup.exe");
+        assert_eq!(agnes.sha512, "CS0aSZ==");
+
+        // DeepSeek Harness stable.yml wraps long `path` and `sha512` values with YAML `>-`.
+        let folded = "# dsh-feed-origin: stable\nversion: 0.2.2-rc.5\npath: >-\n  https://download.deepseek.com/dsh-desk/bin/win-x64/stable/deepseek-harness-0.2.2-rc.5-win-x64.exe\nsha512: >-\n  fuoQRN==\n";
+        let dsh = parse_latest_yml(folded).unwrap();
+        assert_eq!(dsh.version, "0.2.2-rc.5");
+        assert_eq!(
+            dsh.file_name,
+            "https://download.deepseek.com/dsh-desk/bin/win-x64/stable/deepseek-harness-0.2.2-rc.5-win-x64.exe"
+        );
+        assert_eq!(dsh.sha512, "fuoQRN==");
     }
 
     #[test]

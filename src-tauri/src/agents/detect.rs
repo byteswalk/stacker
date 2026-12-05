@@ -633,6 +633,8 @@ pub(crate) enum DesktopSource {
     /// An electron-builder feed: a GitHub release's download base, or a vendor's own CDN
     /// folder holding `latest.yml` (Agnes Code).
     ElectronFeed(&'static str),
+    /// A full electron-builder manifest URL (`stable.yml` for DeepSeek Harness).
+    ElectronManifest(&'static str),
     /// A repository's newest stable release, read through the GitHub API.
     GithubLatest(&'static str),
     Winget(&'static str, Option<&'static str>),
@@ -691,8 +693,14 @@ pub(crate) fn desktop_source(spec: &ToolSpec) -> DesktopSource {
         _ => {}
     }
     if let Some(installer) = direct_desktop_installer(spec.vendor, spec.edition) {
-        if let InstallerSource::ElectronRelease { base_url } = installer.source {
-            return DesktopSource::ElectronFeed(base_url);
+        match installer.source {
+            InstallerSource::ElectronRelease { base_url } => {
+                return DesktopSource::ElectronFeed(base_url);
+            }
+            InstallerSource::ElectronManifest { manifest_url } => {
+                return DesktopSource::ElectronManifest(manifest_url);
+            }
+            _ => {}
         }
     }
     match spec.desktop.winget_id {
@@ -717,6 +725,10 @@ pub(crate) fn desktop_latest(spec: &ToolSpec, current: Option<&str>) -> LatestLo
         DesktopSource::ElectronFeed(base_url) => {
             super::install::direct::electron_release_latest(base_url)
                 .map(|release| Some((release.version, electron_feed_label(base_url))))
+        }
+        DesktopSource::ElectronManifest(manifest_url) => {
+            super::install::direct::electron_manifest_latest(manifest_url)
+                .map(|release| Some((release.version, "官方发布清单")))
         }
         DesktopSource::GithubLatest(repo) => {
             super::feeds::github_latest(repo).map(|version| Some((version, "GitHub Releases")))
@@ -841,7 +853,7 @@ pub(crate) fn detect_desktop_for(spec: &ToolSpec) -> Option<DesktopFound> {
     return super::mac::detect_desktop(spec);
     #[allow(unreachable_code)]
     let found = detect_desktop_app(&spec.desktop)?;
-    if spec.vendor == Vendor::MiniMax {
+    if matches!(spec.vendor, Vendor::MiniMax | Vendor::Agnes) {
         let feed = found
             .path
             .as_deref()
@@ -850,7 +862,22 @@ pub(crate) fn detect_desktop_for(spec: &ToolSpec) -> Option<DesktopFound> {
                 std::fs::read_to_string(dir.join("resources").join("app-update.yml")).ok()
             })
             .unwrap_or_default();
-        if let Some(global) = minimax_feed_is_global(&feed) {
+        let is_global = match spec.vendor {
+            Vendor::MiniMax => minimax_feed_is_global(&feed),
+            Vendor::Agnes => {
+                if found
+                    .path
+                    .as_deref()
+                    .is_some_and(|p| p.to_string_lossy().contains("爱思办公"))
+                {
+                    Some(false)
+                } else {
+                    agnes_feed_is_global(&feed)
+                }
+            }
+            _ => None,
+        };
+        if let Some(global) = is_global {
             if global != (spec.edition == Edition::Global) {
                 return None;
             }
@@ -867,6 +894,19 @@ pub(crate) fn minimax_feed_is_global(feed: &str) -> Option<bool> {
         Some(true)
     } else if feed.contains("minimax.chat") {
         Some(false)
+    } else {
+        None
+    }
+}
+
+/// Which Agnes Code edition an `app-update.yml` belongs to: paths carrying `-cn/`
+/// (`release-cn/`, `release-agh-cn/`) are China builds; `/release/` without `-cn/` is global.
+pub(crate) fn agnes_feed_is_global(feed: &str) -> Option<bool> {
+    let feed = feed.to_ascii_lowercase();
+    if feed.contains("-cn/") || feed.ends_with("-cn") {
+        Some(false)
+    } else if feed.contains("agnes-ai.") && feed.contains("/release") {
+        Some(true)
     } else {
         None
     }
@@ -1075,6 +1115,9 @@ pub(crate) fn registry_entry_is_stale(
         .into_iter()
         .chain(icon_file.map(Path::to_path_buf))
         .chain(uninstall_file.map(Path::to_path_buf))
+        // Bare commands like `MsiExec.exe /X{GUID}` live on PATH, not in the working directory;
+        // `Path::exists()` on a relative name would falsely mark valid MSI entries stale.
+        .filter(|path| path.is_absolute())
         .collect();
     !named.is_empty() && named.iter().all(|path| !path.exists())
 }
@@ -1636,6 +1679,19 @@ url: https://filecdn.minimax.chat/public/minimax-agent/release
     }
 
     #[test]
+    fn agnes_editions_are_told_apart_by_their_update_feed() {
+        let china =
+            "provider: generic\nurl: https://cos-agnes-code.agnes-ai.cn/release-agh-cn/latest/\n";
+        let china_old =
+            "provider: generic\nurl: https://cos-agnes-code.agnes-ai.cn/release-cn/latest/\n";
+        let global = "provider: generic\nurl: https://cos-agnes-code.agnes-ai.cn/release/latest/\n";
+        assert_eq!(agnes_feed_is_global(china), Some(false));
+        assert_eq!(agnes_feed_is_global(china_old), Some(false));
+        assert_eq!(agnes_feed_is_global(global), Some(true));
+        assert_eq!(agnes_feed_is_global(""), None);
+    }
+
+    #[test]
     fn an_installer_script_names_the_version_it_installs() {
         assert_eq!(
             script_version("$downloadUrl = 'x'\n$version = '2026.09.28-64d2043'\nfunction"),
@@ -2000,5 +2056,8 @@ url: https://filecdn.minimax.chat/public/minimax-agent/release
             icon.as_deref(),
             uninstall.as_deref()
         ));
+        // MSI entries like Kiro CLI only carry `MsiExec.exe /X{GUID}` with no InstallLocation.
+        let msi = command_executable_path("MsiExec.exe /X{2BB3D2EF-AE64-4F6E-AD91-1BC59C367D7A}");
+        assert!(!registry_entry_is_stale(None, None, msi.as_deref()));
     }
 }

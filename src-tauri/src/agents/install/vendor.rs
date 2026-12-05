@@ -84,7 +84,7 @@ pub(crate) fn install_opencode(window: &Option<tauri::Window>) -> Result<String,
     if winget_command().is_some() {
         emit_progress(window, "正在通过 WinGet 安装 OpenCode CLI…");
         let result = run_winget_owned(
-            winget_args("install", "SST.opencode", None, true),
+            winget_args("install", "Anomaly.OpenCode", None, true),
             Duration::from_secs(900),
             window,
         );
