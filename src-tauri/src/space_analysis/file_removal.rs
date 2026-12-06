@@ -408,6 +408,8 @@ pub async fn space_recycle_files(
 mod tests {
     use super::*;
 
+    // macOS keeps temp folders under /var, which the system-path check refuses first.
+    #[cfg(windows)]
     #[test]
     fn a_protected_file_is_not_removed() {
         use crate::space_analysis::protection::{ProtectionList, Rule, RuleKind};

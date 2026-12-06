@@ -572,6 +572,8 @@ mod tests {
         assert_eq!(links, vec![("s5".to_string(), vec![a])]);
     }
 
+    // Windows paths in the fixture.
+    #[cfg(windows)]
     #[test]
     fn a_relative_workdir_climbing_out_links_the_same_project_as_its_absolute_path() {
         let dir = tempfile::tempdir().unwrap();
@@ -606,6 +608,8 @@ mod tests {
             .all(|(_, roots)| roots[0].to_string_lossy() == lexical(&other).to_string_lossy()));
     }
 
+    // Windows paths in the fixture.
+    #[cfg(windows)]
     #[test]
     fn lexical_resolves_dots_without_climbing_past_the_root() {
         assert_eq!(

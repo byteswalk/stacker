@@ -43,6 +43,20 @@ fn stamp() -> String {
     chrono::Local::now().format("%Y%m%d_%H%M%S_%3f").to_string()
 }
 
+/// `<dir>/<head>.<stamp><tail>`, or with `-2`, `-3`… after the stamp when two backups land in
+/// the same millisecond: a backup must never overwrite another (a restore first backs up the
+/// current file, which would otherwise replace the very backup being restored).
+fn fresh_name(dir: &Path, head: &str, tail: &str) -> PathBuf {
+    let stamp = stamp();
+    let mut dst = dir.join(format!("{head}.{stamp}{tail}"));
+    let mut n = 2;
+    while dst.exists() {
+        dst = dir.join(format!("{head}.{stamp}-{n}{tail}"));
+        n += 1;
+    }
+    dst
+}
+
 fn sanitize_raw(s: &str) -> String {
     let mut out = String::new();
     for ch in s.chars() {
@@ -92,7 +106,7 @@ pub fn backup_file(path: &Path) -> Option<PathBuf> {
     std::fs::create_dir_all(&dir).ok()?;
     write_origin(&dir, &path.to_string_lossy());
     let name = path.file_name()?.to_string_lossy().to_string();
-    let dst = dir.join(format!("{name}.{}.bak", stamp()));
+    let dst = fresh_name(&dir, &name, ".bak");
     std::fs::copy(path, &dst).ok()?;
     Some(dst)
 }
@@ -163,7 +177,7 @@ pub fn backup_env(hive: winenv::Hive, kind: &str, vars: &[&str]) -> Option<PathB
         path: winenv::get_path_in(hive),
         created: chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string(),
     };
-    let dst = dir.join(format!("env-{hive_s}-{kind}.{}.json.bak", stamp()));
+    let dst = fresh_name(&dir, &format!("env-{hive_s}-{kind}"), ".json.bak");
     let data = serde_json::to_string_pretty(&snap).ok()?;
     std::fs::write(&dst, data).ok()?;
     Some(dst)
@@ -203,7 +217,7 @@ pub fn backup_user_reg_value(kind: &str, subkey: &str, value_name: &str) -> Opti
         created: chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string(),
     };
     let safe_name = value_name.replace(['\\', '/', ':'], "_");
-    let dst = dir.join(format!("reg-{kind}-{safe_name}.{}.json.bak", stamp()));
+    let dst = fresh_name(&dir, &format!("reg-{kind}-{safe_name}"), ".json.bak");
     let data = serde_json::to_string_pretty(&snap).ok()?;
     std::fs::write(&dst, data).ok()?;
     Some(dst)

@@ -170,6 +170,8 @@ fn a_path_belongs_to_the_disk_with_the_longest_root() {
     assert_eq!(find::disk_of(Path::new("/Users/me/x"), &mac), Some("/"));
 }
 
+// Windows paths in the fixture.
+#[cfg(windows)]
 #[test]
 fn build_output_is_idle_or_in_use_and_dependencies_go_only_from_idle_projects() {
     let env = env(Vec::new());
@@ -252,6 +254,8 @@ fn build_output_is_idle_or_in_use_and_dependencies_go_only_from_idle_projects() 
     );
 }
 
+// Windows paths in the fixture.
+#[cfg(windows)]
 #[test]
 fn a_recent_build_makes_the_project_active() {
     let env = env(Vec::new());
@@ -323,6 +327,8 @@ fn a_folder_inside_another_goes_with_it_and_steps_keep_their_order() {
 
 /// Seen on the user's machine: the cargo caches were removed, the next build fetched them
 /// again, the next run removed them again — the last time under a build that then failed.
+// Windows paths in the fixture.
+#[cfg(windows)]
 #[test]
 fn a_package_cache_in_use_or_read_by_a_running_tool_stays() {
     let idle = env(Vec::new());
@@ -343,6 +349,8 @@ fn a_package_cache_in_use_or_read_by_a_running_tool_stays() {
     assert!(!find::cache_may_go("sccache", NOW - 30 * DAY, &compiling));
 }
 
+// Windows paths in the fixture.
+#[cfg(windows)]
 #[test]
 fn old_temporary_entries_go_but_not_recent_ones_or_claude_s() {
     let env = env(vec![PathBuf::from(r"C:\Temp\setup\run.exe")]);
@@ -597,6 +605,8 @@ fn a_walk_finds_projects_under_source_control_only() {
     assert_eq!(found, vec!["mono/packages/ui", "work/app"]);
 }
 
+// Windows paths in the fixture.
+#[cfg(windows)]
 #[test]
 fn programs_and_packages_are_never_taken_for_projects() {
     for path in [

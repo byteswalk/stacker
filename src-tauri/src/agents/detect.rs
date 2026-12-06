@@ -2025,6 +2025,8 @@ url: https://filecdn.minimax.chat/public/minimax-agent/release
         );
     }
 
+    // Windows paths in the fixture.
+    #[cfg(windows)]
     #[test]
     fn an_uninstall_entry_whose_folder_was_deleted_is_not_an_install() {
         let dir = tempfile::tempdir().unwrap();

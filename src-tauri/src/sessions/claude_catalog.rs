@@ -8,6 +8,8 @@ use std::path::{Path, PathBuf};
 
 const HEAD_LINES: usize = 256;
 const HEAD_BYTES: u64 = 1024 * 1024;
+/// One line longer than this ends the head read.
+const MAX_LINE: u64 = 64 * 1024 * 1024;
 /// Renames append `custom-title` records, so the end of the file is read as well.
 const TAIL_BYTES: u64 = 256 * 1024;
 
@@ -186,11 +188,25 @@ pub fn read_head(path: &Path) -> Result<Head, String> {
     let mut head = Head::default();
     let mut lines_read = 0;
     {
-        let reader = BufReader::new((&mut file).take(HEAD_BYTES));
-        for line in reader.lines().take(HEAD_LINES) {
-            let Ok(line) = line else { break };
+        // The budget is checked between lines: a first prompt with a pasted screenshot is one
+        // line of several MB, and cutting it would lose the session's folder and title.
+        let mut reader = BufReader::new(&mut file);
+        let mut line = Vec::new();
+        let mut bytes_read = 0u64;
+        while lines_read < HEAD_LINES && bytes_read < HEAD_BYTES {
+            line.clear();
+            let Ok(n) = (&mut reader)
+                .take(MAX_LINE + 1)
+                .read_until(b'\n', &mut line)
+            else {
+                break;
+            };
+            if n == 0 || n as u64 > MAX_LINE {
+                break;
+            }
+            bytes_read += n as u64;
             lines_read += 1;
-            if let Ok(v) = serde_json::from_str::<Value>(&line) {
+            if let Ok(v) = serde_json::from_slice::<Value>(&line) {
                 absorb(&mut head, &v);
             }
         }
@@ -578,6 +594,30 @@ mod tests {
         assert_eq!(
             head.first_user_message.as_deref(),
             Some("The real question")
+        );
+    }
+
+    #[test]
+    fn a_first_prompt_with_a_large_screenshot_keeps_its_folder_and_title() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("big.jsonl");
+        let image = "A".repeat(3 * 1024 * 1024);
+        fs::write(
+            &path,
+            format!(
+                "{}{}",
+                line(serde_json::json!({"type":"user","cwd":"E:\\work\\demo","sessionId":"big","message":{"content":[
+                    {"type":"text","text":"Look at this screenshot"},
+                    {"type":"image","source":{"type":"base64","media_type":"image/png","data":image}}]}})),
+                line(serde_json::json!({"type":"assistant","sessionId":"big","message":{"content":"ok"}}))
+            ),
+        )
+        .unwrap();
+        let head = read_head(&path).unwrap();
+        assert_eq!(head.cwd, "E:\\work\\demo");
+        assert_eq!(
+            head.first_user_message.as_deref(),
+            Some("Look at this screenshot")
         );
     }
 

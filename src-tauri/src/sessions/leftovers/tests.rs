@@ -577,6 +577,8 @@ fn a_release_folder_without_a_version_is_never_offered() {
     assert!(!offered.contains(&"nightly".to_string()), "{offered:?}");
 }
 
+// Windows paths in the fixture.
+#[cfg(windows)]
 #[test]
 fn a_volume_root_is_read_from_the_path_prefix() {
     assert_eq!(
