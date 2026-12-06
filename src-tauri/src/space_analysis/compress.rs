@@ -13,11 +13,12 @@
 //! and is clearly smaller; the original goes to the Recycle Bin, so it can be restored.
 
 use super::file_removal::{is_protected_with, system_roots};
+use super::protection::Protection;
 use serde::{Deserialize, Serialize};
 use std::io::{BufRead, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::Duration;
 
@@ -29,6 +30,29 @@ const SAMPLE_SECONDS: f64 = 8.0;
 const WORTH: f64 = 0.92;
 
 static CANCEL: AtomicBool = AtomicBool::new(false);
+static BUSY: AtomicBool = AtomicBool::new(false);
+static SAMPLE_SEQ: AtomicU64 = AtomicU64::new(0);
+
+struct BusyGuard;
+
+impl BusyGuard {
+    fn acquire() -> Result<Self, String> {
+        BUSY.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .map(|_| Self)
+            .map_err(|_| "E_BUSY".to_string())
+    }
+}
+
+impl Drop for BusyGuard {
+    fn drop(&mut self) {
+        BUSY.store(false, Ordering::Release);
+    }
+}
+
+fn next_sample_path(ext: &str) -> PathBuf {
+    let seq = SAMPLE_SEQ.fetch_add(1, Ordering::Relaxed);
+    std::env::temp_dir().join(format!("stacker_sample_{}_{seq}.{ext}", std::process::id()))
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -133,6 +157,15 @@ fn tool(name: &str) -> Option<PathBuf> {
 
 /// Runs a short command to its end and returns stdout, or why it failed.
 fn run(program: &Path, args: &[String], timeout: Duration) -> Result<String, String> {
+    run_with_cancel(program, args, timeout, true)
+}
+
+fn run_with_cancel(
+    program: &Path,
+    args: &[String],
+    timeout: Duration,
+    check_cancel: bool,
+) -> Result<String, String> {
     let mut cmd = Command::new(program);
     cmd.args(args)
         .stdin(Stdio::null())
@@ -157,10 +190,11 @@ fn run(program: &Path, args: &[String], timeout: Duration) -> Result<String, Str
         if let Some(status) = child.try_wait().map_err(|e| e.to_string())? {
             break status;
         }
-        if CANCEL.load(Ordering::Relaxed) || started.elapsed() > timeout {
+        let cancelled = check_cancel && CANCEL.load(Ordering::Relaxed);
+        if cancelled || started.elapsed() > timeout {
             let _ = child.kill();
             let _ = child.wait();
-            return Err(if CANCEL.load(Ordering::Relaxed) {
+            return Err(if cancelled {
                 "E_CANCELLED".into()
             } else {
                 "E_TIMEOUT".into()
@@ -201,18 +235,20 @@ fn detect_tools() -> MediaTools {
         return MediaTools::default();
     };
     let args = |list: &[&str]| list.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-    let version = run(
+    let version = run_with_cancel(
         &ffmpeg,
         &args(&["-hide_banner", "-version"]),
         Duration::from_secs(10),
+        false,
     )
     .ok()
     .and_then(|text| text.lines().next().map(str::to_string))
     .unwrap_or_default();
-    let encoders = run(
+    let encoders = run_with_cancel(
         &ffmpeg,
         &args(&["-hide_banner", "-encoders"]),
         Duration::from_secs(10),
+        false,
     )
     .unwrap_or_default();
     let has = |name: &str| encoders.split_whitespace().any(|word| word == name);
@@ -229,7 +265,7 @@ fn detect_tools() -> MediaTools {
         ("videotoolbox", "hevc_videotoolbox"),
     ] {
         if has(encoder)
-            && run(
+            && run_with_cancel(
                 &ffmpeg,
                 &args(&[
                     "-hide_banner",
@@ -257,6 +293,7 @@ fn detect_tools() -> MediaTools {
                     "-",
                 ]),
                 Duration::from_secs(15),
+                false,
             )
             .is_ok()
         {
@@ -490,21 +527,25 @@ pub fn parse_probe(json: &str) -> Option<Probe> {
     let video = streams
         .iter()
         .find(|s| s.get("codec_type").and_then(|t| t.as_str()) == Some("video"))?;
-    let audio = streams
+    let audio_codecs: Vec<Option<&str>> = streams
         .iter()
-        .find(|s| s.get("codec_type").and_then(|t| t.as_str()) == Some("audio"))
-        .and_then(|s| s.get("codec_name").and_then(|c| c.as_str()))
-        .map(str::to_string);
+        .filter(|s| s.get("codec_type").and_then(|t| t.as_str()) == Some("audio"))
+        .map(|s| s.get("codec_name").and_then(|c| c.as_str()))
+        .collect();
+    let audio = audio_codecs
+        .iter()
+        .find_map(|c| {
+            let codec = (*c).unwrap_or("unknown");
+            (!audio_fits("mp4", codec)).then(|| codec.to_string())
+        })
+        .or_else(|| audio_codecs.iter().find_map(|c| c.map(str::to_string)));
     let number = |v: Option<&serde_json::Value>| {
         v.and_then(|v| {
             v.as_f64()
                 .or_else(|| v.as_str().and_then(|s| s.parse().ok()))
         })
     };
-    let audio_streams = streams
-        .iter()
-        .filter(|s| s.get("codec_type").and_then(|t| t.as_str()) == Some("audio"))
-        .count();
+    let audio_streams = audio_codecs.len();
     Some(Probe {
         duration: number(value.get("format").and_then(|f| f.get("duration"))).unwrap_or(0.0),
         width: number(video.get("width")).unwrap_or(0.0) as u32,
@@ -519,10 +560,13 @@ fn probe(path: &Path) -> Result<Probe, String> {
     let args = [
         "-v",
         "error",
+        "-protocol_whitelist",
+        "file",
         "-show_entries",
         "stream=codec_type,codec_name,width,height:format=duration",
         "-of",
         "json",
+        "-i",
     ]
     .iter()
     .map(|s| s.to_string())
@@ -813,18 +857,18 @@ fn sibling(original: &Path, tag: &str, ext: &str) -> PathBuf {
 
 /// Where the new file goes: the old name when the extension stays, else the same name with the
 /// new extension, numbered when that is taken.
-fn final_path(original: &Path, ext: &str) -> PathBuf {
+fn final_path(original: &Path, ext: &str) -> Result<PathBuf, String> {
     if extension(original) == ext || (ext == "jpg" && extension(original) == "jpeg") {
-        return original.to_path_buf();
+        return Ok(original.to_path_buf());
     }
     let first = sibling(original, "", ext);
     if !first.exists() {
-        return first;
+        return Ok(first);
     }
     (1..1000)
         .map(|n| sibling(original, &format!(" ({n})"), ext))
         .find(|p| !p.exists())
-        .unwrap_or(first)
+        .ok_or_else(|| "目标文件名冲突过多，已跳过".to_string())
 }
 
 /// Runs ffmpeg to `out`, reporting how far it is through `duration` seconds.
@@ -847,6 +891,8 @@ fn encode(
         "-nostats",
         "-progress",
         "pipe:1",
+        "-protocol_whitelist",
+        "file",
     ])
     .args(input_args)
     .arg("-i")
@@ -922,8 +968,7 @@ fn encode(
 fn estimate_video(path: &Path, options: &Options, size: u64) -> Result<u64, String> {
     let info = probe(path)?;
     let container = video_container(path);
-    let out =
-        std::env::temp_dir().join(format!("stacker_sample_{}.{container}", std::process::id()));
+    let out = next_sample_path(container);
     let (start, length) = if info.duration > SAMPLE_SECONDS * 2.0 {
         (info.duration / 2.0 - SAMPLE_SECONDS / 2.0, SAMPLE_SECONDS)
     } else {
@@ -983,19 +1028,38 @@ fn encode_image(path: &Path, options: &Options, out: &Path) -> Result<(), String
     Ok(())
 }
 
-fn check(target: &Target, roots: &[PathBuf]) -> Result<PathBuf, &'static str> {
+fn check(
+    target: &Target,
+    roots: &[PathBuf],
+    protection: &Protection,
+) -> Result<PathBuf, &'static str> {
     let path = PathBuf::from(&target.path);
-    if is_protected_with(&path, roots) {
+    if is_protected_with(&path, roots) || protection.is_protected(&path) {
         return Err("protected");
     }
-    let meta = std::fs::metadata(&path).map_err(|_| "changed")?;
+    let meta = std::fs::symlink_metadata(&path).map_err(|_| "changed")?;
+    // Only symlinks and junctions redirect elsewhere; WOF-compacted (`compact /EXE`),
+    // OneDrive and dedup files are reparse points too but are ordinary files here. A
+    // junction further up is caught by the canonicalized re-check below.
+    if super::walker::is_symlink_or_junction(&path) {
+        return Err("protected");
+    }
+    let real = std::fs::canonicalize(&path).map_err(|_| "changed")?;
+    if is_protected_with(&real, roots) || protection.is_protected(&real) {
+        return Err("protected");
+    }
     if !meta.is_file() || meta.len() != target.bytes {
         return Err("changed");
     }
     Ok(path)
 }
 
-fn estimate_one(target: &Target, options: &Options, roots: &[PathBuf]) -> Outcome {
+fn estimate_one(
+    target: &Target,
+    options: &Options,
+    roots: &[PathBuf],
+    protection: &Protection,
+) -> Outcome {
     let kind = kind_of(Path::new(&target.path));
     let mut outcome = Outcome {
         path: target.path.clone(),
@@ -1005,7 +1069,7 @@ fn estimate_one(target: &Target, options: &Options, roots: &[PathBuf]) -> Outcom
         after: target.bytes,
         status: "estimated".into(),
     };
-    let path = match check(target, roots) {
+    let path = match check(target, roots, protection) {
         Ok(path) => path,
         Err(reason) => {
             outcome.status = reason.into();
@@ -1030,8 +1094,7 @@ fn estimate_one(target: &Target, options: &Options, roots: &[PathBuf]) -> Outcom
         Kind::Image => match image_args(&path, options) {
             None => Err("keepPng".to_string()),
             Some((_, ext)) => {
-                let out = std::env::temp_dir()
-                    .join(format!("stacker_sample_{}.{ext}", std::process::id()));
+                let out = next_sample_path(ext);
                 let made = encode_image(&path, options, &out).map(|_| {
                     std::fs::metadata(&out)
                         .map(|m| m.len())
@@ -1097,6 +1160,7 @@ fn run_one(
     target: &Target,
     options: &Options,
     roots: &[PathBuf],
+    protection: &Protection,
     on_percent: &mut dyn FnMut(f64),
 ) -> Outcome {
     let kind = kind_of(Path::new(&target.path));
@@ -1108,7 +1172,7 @@ fn run_one(
         after: target.bytes,
         status: "ok".into(),
     };
-    let path = match check(target, roots) {
+    let path = match check(target, roots, protection) {
         Ok(path) => path,
         Err(reason) => {
             outcome.status = reason.into();
@@ -1135,7 +1199,7 @@ fn run_one(
         outcome.status = "noFfmpeg".into();
         return outcome;
     }
-    let Ok(meta) = std::fs::metadata(&path) else {
+    let Ok(meta) = std::fs::symlink_metadata(&path) else {
         outcome.status = "changed".into();
         return outcome;
     };
@@ -1210,7 +1274,14 @@ fn run_one(
         return outcome;
     }
     keep_times(&meta, &out);
-    let destination = final_path(&path, ext);
+    let destination = match final_path(&path, ext) {
+        Ok(dest) => dest,
+        Err(error) => {
+            let _ = std::fs::remove_file(&out);
+            outcome.status = error;
+            return outcome;
+        }
+    };
     if let Err(error) = crate::python_env::recycle(&path) {
         let _ = std::fs::remove_file(&out);
         outcome.status = error;
@@ -1234,6 +1305,8 @@ pub async fn space_compress_estimate(
     options: Options,
 ) -> Result<Vec<Outcome>, String> {
     tauri::async_runtime::spawn_blocking(move || {
+        let _busy = BusyGuard::acquire()?;
+        let protection = super::protection::current()?;
         CANCEL.store(false, Ordering::Relaxed);
         let roots = system_roots();
         let total = targets.len();
@@ -1243,7 +1316,7 @@ pub async fn space_compress_estimate(
                 break;
             }
             report(&window, i, total, &target.path, 0.0);
-            out.push(estimate_one(target, &options, &roots));
+            out.push(estimate_one(target, &options, &roots, &protection));
         }
         report(&window, total, total, "", 100.0);
         Ok(out)
@@ -1259,6 +1332,8 @@ pub async fn space_compress_run(
     options: Options,
 ) -> Result<Vec<Outcome>, String> {
     tauri::async_runtime::spawn_blocking(move || {
+        let _busy = BusyGuard::acquire()?;
+        let protection = super::protection::current()?;
         CANCEL.store(false, Ordering::Relaxed);
         let roots = system_roots();
         let total = targets.len();
@@ -1277,7 +1352,7 @@ pub async fn space_compress_run(
             }
             report(&window, i, total, &target.path, 0.0);
             let path = target.path.clone();
-            let outcome = run_one(target, &options, &roots, &mut |percent| {
+            let outcome = run_one(target, &options, &roots, &protection, &mut |percent| {
                 report(&window, i, total, &path, percent)
             });
             log::info!(
@@ -1420,10 +1495,204 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let photo = dir.path().join("p.jpeg");
         std::fs::write(&photo, b"x").unwrap();
-        assert_eq!(final_path(&photo, "jpg"), photo);
-        assert_eq!(final_path(&photo, "webp"), dir.path().join("p.webp"));
+        assert_eq!(final_path(&photo, "jpg").unwrap(), photo);
+        assert_eq!(
+            final_path(&photo, "webp").unwrap(),
+            dir.path().join("p.webp")
+        );
         std::fs::write(dir.path().join("p.webp"), b"x").unwrap();
-        assert_eq!(final_path(&photo, "webp"), dir.path().join("p (1).webp"));
+        assert_eq!(
+            final_path(&photo, "webp").unwrap(),
+            dir.path().join("p (1).webp")
+        );
+    }
+
+    #[test]
+    fn check_rejects_user_protected_and_junction_to_system_root() {
+        use super::super::protection::{ProtectionList, Rule, RuleKind};
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("secret.log");
+        std::fs::write(&file, b"hello").unwrap();
+        let target = Target {
+            path: file.to_string_lossy().into(),
+            bytes: 5,
+        };
+        let prot = Protection::from_list(&ProtectionList {
+            rules: vec![Rule {
+                kind: RuleKind::Path,
+                value: dir.path().to_string_lossy().into(),
+                note: None,
+                added_at: 0,
+            }],
+        });
+        assert_eq!(check(&target, &[], &prot), Err("protected"));
+        let outcome = run_one(&target, &Options::default(), &[], &prot, &mut |_| {});
+        assert_eq!(outcome.status, "protected");
+        assert_eq!(std::fs::read(&file).unwrap(), b"hello");
+
+        #[cfg(windows)]
+        {
+            let sys_dir = dir.path().join("fake_windows");
+            std::fs::create_dir_all(&sys_dir).unwrap();
+            let sys_file = sys_dir.join("a.log");
+            std::fs::write(&sys_file, b"sys").unwrap();
+            let junction = dir.path().join("link_to_sys");
+            let status = std::process::Command::new("cmd")
+                .args([
+                    "/c",
+                    "mklink",
+                    "/J",
+                    &junction.to_string_lossy(),
+                    &sys_dir.to_string_lossy(),
+                ])
+                .status()
+                .unwrap();
+            assert!(status.success());
+            let linked_target = Target {
+                path: junction.join("a.log").to_string_lossy().into(),
+                bytes: 3,
+            };
+            assert_eq!(
+                check(&linked_target, &[sys_dir], &Protection::default()),
+                Err("protected")
+            );
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_wof_compacted_file_is_not_protected() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("packed.bin");
+        std::fs::write(&file, vec![b'z'; 256 * 1024]).unwrap();
+        let compacted = std::process::Command::new("compact")
+            .args(["/C", "/EXE:XPRESS4K"])
+            .arg(&file)
+            .output()
+            .is_ok_and(|o| o.status.success());
+        if !compacted {
+            return;
+        }
+        let target = Target {
+            path: file.to_string_lossy().into(),
+            bytes: 256 * 1024,
+        };
+        assert_eq!(
+            check(&target, &[], &Protection::default()),
+            Ok(file.clone())
+        );
+    }
+
+    #[test]
+    fn busy_guard_rejects_concurrent_acquire_and_audio_checks_all_tracks() {
+        let g = BusyGuard::acquire().unwrap();
+        assert_eq!(BusyGuard::acquire().err().as_deref(), Some("E_BUSY"));
+        drop(g);
+        assert!(BusyGuard::acquire().is_ok());
+
+        // Second audio track is pcm_s16le which does not fit MP4
+        let json = r#"{"streams":[
+            {"codec_type":"video","codec_name":"h264","width":1920,"height":1080},
+            {"codec_type":"audio","codec_name":"aac"},
+            {"codec_type":"audio","codec_name":"pcm_s16le"}
+        ],"format":{"duration":"10.0"}}"#;
+        let p = parse_probe(json).unwrap();
+        let args = video_args(&Options::default(), &p, "mp4").join(" ");
+        assert!(
+            args.contains("-c:a aac"),
+            "expected re-encode for pcm_s16le: {args}"
+        );
+
+        // Second audio track has missing codec_name -> must also re-encode for MP4
+        let json_unknown = r#"{"streams":[
+            {"codec_type":"video","codec_name":"h264","width":1920,"height":1080},
+            {"codec_type":"audio","codec_name":"aac"},
+            {"codec_type":"audio"}
+        ],"format":{"duration":"10.0"}}"#;
+        let p_unknown = parse_probe(json_unknown).unwrap();
+        let args_unknown = video_args(&Options::default(), &p_unknown, "mp4").join(" ");
+        assert!(
+            args_unknown.contains("-c:a aac"),
+            "expected re-encode for unknown audio codec: {args_unknown}"
+        );
+    }
+
+    #[test]
+    fn probe_and_encode_block_http_playlist_ssrf() {
+        let Some(_) = tool("ffprobe") else {
+            return;
+        };
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        listener.set_nonblocking(true).unwrap();
+        let hit = std::sync::Arc::new(AtomicBool::new(false));
+        let stop = std::sync::Arc::new(AtomicBool::new(false));
+        let hit_bg = std::sync::Arc::clone(&hit);
+        let stop_bg = std::sync::Arc::clone(&stop);
+        let server = std::thread::spawn(move || {
+            while !stop_bg.load(Ordering::Relaxed) {
+                if listener.accept().is_ok() {
+                    hit_bg.store(true, Ordering::SeqCst);
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        });
+
+        let dir = tempfile::tempdir().unwrap();
+        let fake_mp4 = dir.path().join("ssrf.mp4");
+        let playlist = format!(
+            "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:10\n#EXTINF:10.0,\nhttp://127.0.0.1:{port}/secret.ts\n#EXT-X-ENDLIST\n"
+        );
+        std::fs::write(&fake_mp4, playlist).unwrap();
+
+        let probe_res = probe(&fake_mp4);
+        assert!(
+            probe_res.is_err(),
+            "probe must fail on HLS playlist: {probe_res:?}"
+        );
+
+        let out_mp4 = dir.path().join("out.mp4");
+        let encode_res = encode(
+            &[],
+            &fake_mp4,
+            &["-c:v".into(), "libx265".into()],
+            &out_mp4,
+            10.0,
+            &mut |_| {},
+        );
+        assert!(
+            encode_res.is_err(),
+            "encode must fail on HLS playlist: {encode_res:?}"
+        );
+
+        stop.store(true, Ordering::Relaxed);
+        let _ = server.join();
+        assert!(
+            !hit.load(Ordering::SeqCst),
+            "ffprobe/ffmpeg must NOT connect to http://127.0.0.1:{port}"
+        );
+    }
+
+    #[test]
+    fn run_with_cancel_false_ignores_global_cancel_flag() {
+        CANCEL.store(true, Ordering::Relaxed);
+        #[cfg(windows)]
+        let res = run_with_cancel(
+            Path::new("cmd"),
+            &["/c".into(), "echo".into(), "ok".into()],
+            Duration::from_secs(5),
+            false,
+        );
+        #[cfg(not(windows))]
+        let res = run_with_cancel(
+            Path::new("echo"),
+            &["ok".into()],
+            Duration::from_secs(5),
+            false,
+        );
+        CANCEL.store(false, Ordering::Relaxed);
+        assert!(res.is_ok(), "expected Ok even when CANCEL=true: {res:?}");
     }
 
     /// Windows sources and NTFS compression: the Windows build only.
@@ -1446,6 +1715,7 @@ mod tests {
             },
             &Options::default(),
             &[],
+            &Protection::default(),
         );
         assert_eq!(outcome.status, "already");
     }
@@ -1528,10 +1798,15 @@ mod tests {
             ..Options::default()
         };
         for target in &targets {
-            println!("estimate {:?}", estimate_one(target, &options, &[]));
+            println!(
+                "estimate {:?}",
+                estimate_one(target, &options, &[], &Protection::default())
+            );
         }
         for target in &targets {
-            let outcome = run_one(target, &options, &[], &mut |p| print!("{p:.0}% "));
+            let outcome = run_one(target, &options, &[], &Protection::default(), &mut |p| {
+                print!("{p:.0}% ")
+            });
             println!("\nrun {outcome:?}");
             assert_eq!(outcome.status, "ok", "{outcome:?}");
             assert!(outcome.after < outcome.before);

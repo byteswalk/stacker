@@ -30,8 +30,10 @@ export function currentBranchIds(nodes: Record<string, unknown>[]): string[] {
   if (!nodes.length) return [];
   const parentOf = new Map(nodes.map((n, i) => [str(n.responseId, `responseNodes[${i}].responseId`), optStr(n.parentResponseId) || null]));
   const chain: string[] = [];
+  const visited = new Set<string>();
   let id: string | null = str(nodes[nodes.length - 1].responseId, "responseNodes[-1].responseId");
-  while (id && parentOf.has(id) && !chain.includes(id)) {
+  while (id && parentOf.has(id) && !visited.has(id)) {
+    visited.add(id);
     chain.push(id);
     id = parentOf.get(id) ?? null;
   }

@@ -63,4 +63,17 @@ describe("refreshIndex", () => {
     await expect(refreshIndex(api, db, "chatgpt", pacer, () => {}, () => 5)).rejects.toThrow("E_BROKEN: paging");
     expect(await listConversations(db)).toEqual([]);
   });
+
+  it("stops as broken when an empty page repeats a cursor", async () => {
+    const db = await openDb("refresh-4");
+    const api = {
+      account: async () => ({ remoteId: "u", label: "ChatGPT" }),
+      list: async (_site: string, cursor: string | null) => ({
+        items: [],
+        next: cursor ?? "stuck-cursor",
+      }),
+    } as unknown as SiteApi;
+    const pacer = createPacer({ gapMs: 0, sleep: async () => {} });
+    await expect(refreshIndex(api, db, "chatgpt", pacer, () => {}, () => 5)).rejects.toThrow("E_BROKEN: paging");
+  });
 });

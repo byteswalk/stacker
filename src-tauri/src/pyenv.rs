@@ -35,8 +35,38 @@ fn run_pyenv_at(root: &str, args: &[&str]) -> Result<String, String> {
     run_pyenv_bat(&bat.to_string_lossy(), Some(root), args)
 }
 
+fn validate_pyenv_version(version: &str) -> Result<(), String> {
+    if version.is_empty()
+        || version == "."
+        || version == ".."
+        || version.contains("..")
+        || version.starts_with('.')
+        || version
+            .chars()
+            .any(|ch| !(ch.is_ascii_alphanumeric() || ch == '.' || ch == '-' || ch == '_'))
+    {
+        return Err("Python 版本号异常，已拒绝操作".into());
+    }
+    Ok(())
+}
+
+fn validate_cmd_arg(arg: &str) -> Result<(), String> {
+    if arg.chars().any(|ch| {
+        matches!(
+            ch,
+            '&' | '|' | '<' | '>' | '^' | '%' | '!' | '"' | '\r' | '\n'
+        )
+    }) {
+        return Err("pyenv 参数包含非法字符，已拒绝执行".into());
+    }
+    Ok(())
+}
+
 fn run_pyenv_bat(bat: &str, root: Option<&str>, args: &[&str]) -> Result<String, String> {
-    let mut full: Vec<&str> = vec!["/c", &bat];
+    for arg in args {
+        validate_cmd_arg(arg)?;
+    }
+    let mut full: Vec<&str> = vec!["/c", bat];
     full.extend_from_slice(args);
     let mut c = std::process::Command::new("cmd");
     c.args(&full);
@@ -407,6 +437,7 @@ pub(crate) fn pyenv_integration_ready() -> bool {
 
 #[tauri::command]
 pub async fn pyenv_set_global(version: String) -> Result<(), String> {
+    validate_pyenv_version(&version)?;
     tauri::async_runtime::spawn_blocking(move || {
         run_pyenv(&["global", &version])?;
         let _ = run_pyenv(&["rehash"]);
@@ -2299,22 +2330,33 @@ pub async fn pyenv_install_version(
     .map_err(|e| e.to_string())?
 }
 
+fn resolve_uninstall_target(versions_dir: &Path, version: &str) -> Result<PathBuf, String> {
+    validate_pyenv_version(version)?;
+    let target = versions_dir.join(version);
+    if !target.starts_with(versions_dir) {
+        return Err("Python 版本目录异常，已拒绝卸载".into());
+    }
+    if target.exists() {
+        let real_versions_dir = std::fs::canonicalize(versions_dir)
+            .map_err(|e| format!("无法解析 versions 目录：{e}"))?;
+        let real_target =
+            std::fs::canonicalize(&target).map_err(|e| format!("无法解析 Python 版本目录：{e}"))?;
+        if real_target.parent() != Some(real_versions_dir.as_path()) {
+            return Err("Python 版本目录越界，已拒绝卸载".into());
+        }
+        // The plain path, not the canonical `\\?\` one: callers match it against the
+        // registry's InstallPath entries.
+    }
+    Ok(target)
+}
+
 #[tauri::command]
 pub async fn pyenv_uninstall_version(version: String) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || {
-        if version.is_empty()
-            || version
-                .chars()
-                .any(|ch| !(ch.is_ascii_alphanumeric() || ch == '.' || ch == '-' || ch == '_'))
-        {
-            return Err("Python 版本号异常，已拒绝卸载".into());
-        }
+        validate_pyenv_version(&version)?;
         let root = pyenv_root().ok_or("未找到 pyenv（未安装或 PATH 未刷新）")?;
         let versions_dir = Path::new(&root).join("versions");
-        let target = versions_dir.join(&version);
-        if !target.starts_with(&versions_dir) {
-            return Err("Python 版本目录异常，已拒绝卸载".into());
-        }
+        let target = resolve_uninstall_target(&versions_dir, &version)?;
         if pyenv_global_version()
             .as_deref()
             .is_some_and(|default| default.eq_ignore_ascii_case(&version))
@@ -2746,5 +2788,47 @@ mod file_status_tests {
         )
         .unwrap();
         assert_eq!(global_from_file(&root), Some(None));
+    }
+
+    #[test]
+    fn pyenv_version_and_cmd_arg_validation_rejects_traversal_and_injection() {
+        use super::{resolve_uninstall_target, run_pyenv_bat, validate_pyenv_version};
+
+        assert!(validate_pyenv_version("3.12.10").is_ok());
+        assert!(validate_pyenv_version("3.12.10-win32").is_ok());
+        assert!(validate_pyenv_version("system").is_ok());
+
+        for bad in [
+            "",
+            ".",
+            "..",
+            "3.12..1",
+            ".hidden",
+            "3.12.10&whoami",
+            "3.12|dir",
+            "3.12\ncalc",
+        ] {
+            assert!(
+                validate_pyenv_version(bad).is_err(),
+                "should reject {bad:?}"
+            );
+        }
+
+        // Second-layer defense in run_pyenv_bat rejects cmd metacharacters before spawning cmd.exe
+        assert!(run_pyenv_bat("pyenv.bat", None, &["global", "3.12.10&whoami"]).is_err());
+        assert!(run_pyenv_bat("pyenv.bat", None, &["global", "3.12|dir"]).is_err());
+
+        // Traversal in resolve_uninstall_target fails without touching filesystem
+        let dir = tempfile::tempdir().unwrap();
+        let versions_dir = dir.path().join("versions");
+        std::fs::create_dir_all(versions_dir.join("3.12.10")).unwrap();
+        assert!(resolve_uninstall_target(&versions_dir, "..").is_err());
+        assert!(resolve_uninstall_target(&versions_dir, ".").is_err());
+        assert!(resolve_uninstall_target(&versions_dir, "3.12..1").is_err());
+        assert_eq!(
+            resolve_uninstall_target(&versions_dir, "3.12.10").unwrap(),
+            versions_dir.join("3.12.10")
+        );
+        assert!(versions_dir.join("3.12.10").exists());
     }
 }

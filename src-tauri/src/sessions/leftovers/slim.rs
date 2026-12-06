@@ -239,10 +239,50 @@ impl Measure {
     }
 }
 
-/// An image's size from its header, without decoding the pixels.
+/// Decodes at most `max_b64_bytes` (aligned to 4-byte Base64 quantum) from `run`.
+fn decode_b64_prefix(run: &[u8], max_b64_bytes: usize) -> Option<Vec<u8>> {
+    let slice = if run.len() <= max_b64_bytes {
+        run
+    } else {
+        let aligned = max_b64_bytes - (max_b64_bytes % 4);
+        &run[..aligned]
+    };
+    Base64::decode_vec(std::str::from_utf8(slice).ok()?).ok()
+}
+
+/// An image's size from its header, without decoding the pixels or the full Base64 body.
 fn dimensions(run: &[u8], format: ImageFormat) -> Option<(u32, u32)> {
-    let raw = Base64::decode_vec(std::str::from_utf8(run).ok()?).ok()?;
-    header_size(&raw, format)
+    match format {
+        ImageFormat::Png => {
+            // PNG signature (8B) + IHDR length/type/width/height (16B) = 24 bytes = 32 Base64 chars.
+            let raw = decode_b64_prefix(run, 32)?;
+            if raw.len() >= 24 && &raw[0..8] == b"\x89PNG\r\n\x1a\n" && &raw[12..16] == b"IHDR" {
+                let w = u32::from_be_bytes([raw[16], raw[17], raw[18], raw[19]]);
+                let h = u32::from_be_bytes([raw[20], raw[21], raw[22], raw[23]]);
+                return Some((w, h));
+            }
+            let full = Base64::decode_vec(std::str::from_utf8(run).ok()?).ok()?;
+            header_size(&full, format)
+        }
+        ImageFormat::Jpeg => {
+            // 64 KiB raw ≈ 87,384 Base64 chars; covers almost all JPEG headers without full decode.
+            const JPEG_PREFIX_B64: usize = 87_384;
+            if let Some(raw) = decode_b64_prefix(run, JPEG_PREFIX_B64) {
+                if let Some(dims) = header_size(&raw, format) {
+                    return Some(dims);
+                }
+            }
+            if run.len() <= JPEG_PREFIX_B64 {
+                return None;
+            }
+            let full = Base64::decode_vec(std::str::from_utf8(run).ok()?).ok()?;
+            header_size(&full, format)
+        }
+        _ => {
+            let raw = Base64::decode_vec(std::str::from_utf8(run).ok()?).ok()?;
+            header_size(&raw, format)
+        }
+    }
 }
 
 fn header_size(raw: &[u8], format: ImageFormat) -> Option<(u32, u32)> {
@@ -528,5 +568,17 @@ mod tests {
         assert_eq!(found.images, 1);
         assert_eq!(found.shrinkable, 0);
         assert_eq!(found.estimate, 0);
+    }
+
+    #[test]
+    fn png_dimensions_reads_header_without_full_base64_decode() {
+        let encoded = png(1920, 1080);
+        // Corrupt everything after the first 32 Base64 bytes: if full decode were used, this would fail.
+        let mut prefix_only = encoded[..32].to_string();
+        prefix_only.push_str("!!!not-valid-base64!!!");
+        assert_eq!(
+            dimensions(prefix_only.as_bytes(), ImageFormat::Png),
+            Some((1920, 1080))
+        );
     }
 }

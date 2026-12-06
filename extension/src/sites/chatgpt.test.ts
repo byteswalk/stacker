@@ -89,4 +89,30 @@ describe("chatgpt adapter", () => {
     const a = chatgpt(fake({ "/api/auth/session": session, "/backend-api/conversations": { conversations: [] } }));
     await expect(a.list(null)).rejects.toThrow("E_BROKEN");
   });
+
+  it("refreshes the session token and retries once on 401", async () => {
+    let sessionCalls = 0;
+    const fetchMock = vi.fn(async (url: string, init?: FetchInit): Promise<FetchResult> => {
+      if (url.includes("/api/auth/session")) {
+        sessionCalls += 1;
+        return {
+          status: 200,
+          json: { ...session, accessToken: sessionCalls === 1 ? "stale-tok" : "fresh-tok" },
+          retryAfter: null,
+        };
+      }
+      if (init?.headers?.Authorization === "Bearer stale-tok") {
+        return { status: 401, json: { detail: "expired" }, retryAfter: null };
+      }
+      if (init?.headers?.Authorization === "Bearer fresh-tok") {
+        return { status: 200, json: listPage, retryAfter: null };
+      }
+      return { status: 500, json: null, retryAfter: null };
+    });
+
+    const a = chatgpt(fetchMock);
+    const page = await a.list(null);
+    expect(sessionCalls).toBe(2);
+    expect(page.items.map((i) => i.id)).toEqual(["c1", "c2"]);
+  });
 });

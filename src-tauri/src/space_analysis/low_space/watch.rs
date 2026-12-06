@@ -9,7 +9,7 @@ use crate::space_analysis::history::{HistoryItem, HistoryRecord};
 use crate::space_analysis::model::{CleanupItemState, CleanupTaskState};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::Mutex;
 use std::time::Duration;
 use tauri::Emitter;
@@ -33,20 +33,61 @@ const HISTORY_TITLE: &str = "空间不足自动清理";
 const PROTECTION_UNREADABLE: &str = "保护名单读取失败，这个磁盘本轮没有清理";
 const NO_ADMIN: &str = "Windows 系统临时目录需要管理员权限，没有清理";
 
-static BUSY: AtomicBool = AtomicBool::new(false);
-/// Set from the page to stop the cleanup in progress.
-static CANCEL: AtomicBool = AtomicBool::new(false);
+const STATE_IDLE: u8 = 0;
+const STATE_RUNNING: u8 = 1;
+const STATE_CANCELLING: u8 = 2;
+
+/// Single atomic state machine for low-space cleanup (IDLE -> RUNNING -> CANCELLING -> IDLE),
+/// eliminating both startup-window lost cancels and shutdown-window stale cancels.
+static STATE: AtomicU8 = AtomicU8::new(STATE_IDLE);
+
+fn try_begin_run() -> bool {
+    STATE
+        .compare_exchange(
+            STATE_IDLE,
+            STATE_RUNNING,
+            Ordering::SeqCst,
+            Ordering::SeqCst,
+        )
+        .is_ok()
+}
+
+fn finish_run() {
+    STATE.store(STATE_IDLE, Ordering::SeqCst);
+}
+
+fn request_cancel() -> bool {
+    loop {
+        match STATE.load(Ordering::SeqCst) {
+            STATE_IDLE => return false,
+            STATE_CANCELLING => return true,
+            STATE_RUNNING => {
+                if STATE
+                    .compare_exchange(
+                        STATE_RUNNING,
+                        STATE_CANCELLING,
+                        Ordering::SeqCst,
+                        Ordering::SeqCst,
+                    )
+                    .is_ok()
+                {
+                    return true;
+                }
+            }
+            _ => return false,
+        }
+    }
+}
 
 fn cancel_requested() -> bool {
-    CANCEL.load(Ordering::SeqCst)
+    STATE.load(Ordering::SeqCst) == STATE_CANCELLING
 }
 
 /// Asks the cleanup in progress to stop after the item in hand. False when none runs.
 pub fn cancel(app: &tauri::AppHandle) -> bool {
-    if !BUSY.load(Ordering::SeqCst) {
+    if !request_cancel() {
         return false;
     }
-    CANCEL.store(true, Ordering::SeqCst);
     if let Some(mut progress) = running() {
         progress.cancelling = true;
         set_running(app, Some(progress));
@@ -196,13 +237,12 @@ struct Busy<'a>(&'a tauri::AppHandle);
 impl Drop for Busy<'_> {
     fn drop(&mut self) {
         set_running(self.0, None);
-        BUSY.store(false, Ordering::SeqCst);
+        finish_run();
     }
 }
 
 fn clean(app: &tauri::AppHandle, low: Vec<DiskSpace>, threshold_percent: u8, manual: bool) {
     let _busy = Busy(app);
-    CANCEL.store(false, Ordering::SeqCst);
     let env = system_env();
     let roots: Vec<String> = super::disks().into_iter().map(|disk| disk.root).collect();
     for disk in low {
@@ -298,7 +338,7 @@ fn look(app: &tauri::AppHandle) {
         crate::sessions::now(),
         false,
     );
-    if low.is_empty() || BUSY.swap(true, Ordering::SeqCst) {
+    if low.is_empty() || !try_begin_run() {
         return;
     }
     clean(app, low, settings.threshold_percent, false);
@@ -337,7 +377,7 @@ pub fn check_now(app: tauri::AppHandle) -> Result<CheckOutcome, String> {
     if low.is_empty() {
         return Ok(outcome);
     }
-    if BUSY.swap(true, Ordering::SeqCst) {
+    if !try_begin_run() {
         return Err("E_BUSY".into());
     }
     let threshold = settings.threshold_percent;
@@ -345,8 +385,38 @@ pub fn check_now(app: tauri::AppHandle) -> Result<CheckOutcome, String> {
         .name("low-space-now".into())
         .spawn(move || clean(&app, low, threshold, true))
         .map_err(|error| {
-            BUSY.store(false, Ordering::SeqCst);
+            finish_run();
             error.to_string()
         })?;
     Ok(outcome)
+}
+
+#[cfg(test)]
+mod cancel_race_tests {
+    use super::*;
+
+    #[test]
+    fn cancel_during_startup_window_is_not_lost_and_idle_cancel_is_ignored() {
+        finish_run();
+        // Cancel while idle must return false and must NOT poison the next run
+        assert!(!request_cancel());
+        assert!(!cancel_requested());
+
+        // Acquire run (simulating check_now before spawning clean)
+        assert!(try_begin_run());
+        assert!(!try_begin_run(), "second concurrent run must be rejected");
+        assert!(!cancel_requested());
+
+        // User cancels immediately during startup window before clean() enters its loop
+        assert!(request_cancel());
+        assert!(cancel_requested());
+
+        // Finishing the run resets cleanly so a subsequent run starts uncancelled
+        finish_run();
+        assert!(!cancel_requested());
+        assert!(!request_cancel());
+        assert!(try_begin_run());
+        assert!(!cancel_requested());
+        finish_run();
+    }
 }

@@ -941,6 +941,49 @@ pub(crate) fn is_link_or_reparse_point(metadata: &Metadata) -> bool {
     metadata.file_type().is_symlink()
 }
 
+/// True only for a symlink or a junction (mount point) at `path` itself. Other reparse
+/// points — WOF-compacted files (`compact /EXE`), OneDrive/cloud files, dedup — are plain
+/// files to the user and are not redirections, so they are not reported.
+#[cfg(windows)]
+pub(crate) fn is_symlink_or_junction(path: &Path) -> bool {
+    use std::os::windows::ffi::OsStrExt;
+    use std::os::windows::fs::MetadataExt;
+    use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
+    use windows_sys::Win32::Storage::FileSystem::{FindClose, FindFirstFileW, WIN32_FIND_DATAW};
+
+    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0000_0400;
+    const IO_REPARSE_TAG_MOUNT_POINT: u32 = 0xA000_0003;
+    const IO_REPARSE_TAG_SYMLINK: u32 = 0xA000_000C;
+
+    let Ok(meta) = std::fs::symlink_metadata(path) else {
+        return false;
+    };
+    if meta.file_type().is_symlink() {
+        return true;
+    }
+    if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0 {
+        return false;
+    }
+    let wide: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+    // SAFETY: `wide` is NUL-terminated and `data` is a valid out-buffer; the handle is closed.
+    let tag = unsafe {
+        let mut data: WIN32_FIND_DATAW = std::mem::zeroed();
+        let handle = FindFirstFileW(wide.as_ptr(), &mut data);
+        if handle == INVALID_HANDLE_VALUE {
+            // Unknown reparse point we cannot inspect: treat it as a redirection (fail closed).
+            return true;
+        }
+        FindClose(handle);
+        data.dwReserved0
+    };
+    tag == IO_REPARSE_TAG_SYMLINK || tag == IO_REPARSE_TAG_MOUNT_POINT
+}
+
+#[cfg(not(windows))]
+pub(crate) fn is_symlink_or_junction(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1341,5 +1384,41 @@ mod tests {
         assert_eq!(stats.logical_bytes, 0);
         assert_eq!(stats.files, 0);
         assert_eq!(stats.skipped, 1);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn only_symlinks_and_junctions_count_as_redirections() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("target");
+        std::fs::create_dir(&target).unwrap();
+        let plain = dir.path().join("plain.txt");
+        std::fs::write(&plain, "x".repeat(64 * 1024)).unwrap();
+        assert!(!is_symlink_or_junction(&plain));
+        assert!(!is_symlink_or_junction(&target));
+
+        let link = dir.path().join("link");
+        let created = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(&link)
+            .arg(&target)
+            .output()
+            .is_ok_and(|o| o.status.success());
+        if created {
+            assert!(is_symlink_or_junction(&link));
+        }
+
+        // A WOF-compacted file is a reparse point, but not a redirection.
+        let packed = dir.path().join("packed.bin");
+        std::fs::write(&packed, "y".repeat(256 * 1024)).unwrap();
+        let compacted = std::process::Command::new("compact")
+            .args(["/C", "/EXE:XPRESS4K"])
+            .arg(&packed)
+            .output()
+            .is_ok_and(|o| o.status.success());
+        let meta = std::fs::symlink_metadata(&packed).unwrap();
+        if compacted && is_link_or_reparse_point(&meta) {
+            assert!(!is_symlink_or_junction(&packed));
+        }
     }
 }

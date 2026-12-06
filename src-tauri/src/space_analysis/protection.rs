@@ -5,6 +5,11 @@
 use super::file_removal::normalized;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Mutex;
+
+static IO_LOCK: Mutex<()> = Mutex::new(());
+static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
 pub const REASON_PROTECTED: &str = "spaceAnalysis.cleanup.reason.protected";
 
@@ -65,17 +70,18 @@ pub fn save_to(path: &Path, list: &ProtectionList) -> Result<(), String> {
         std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
     let bytes = serde_json::to_vec_pretty(list).map_err(|e| e.to_string())?;
-    let temp = path.with_extension("json.tmp");
+    let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let temp = path.with_extension(format!("json.{}.{}.tmp", std::process::id(), seq));
     std::fs::write(&temp, bytes).map_err(|e| e.to_string())?;
-    std::fs::rename(&temp, path).map_err(|e| e.to_string())
+    if let Err(e) = std::fs::rename(&temp, path) {
+        let _ = std::fs::remove_file(&temp);
+        return Err(e.to_string());
+    }
+    Ok(())
 }
 
 pub fn load() -> Result<ProtectionList, String> {
     load_from(&file())
-}
-
-pub fn save(list: &ProtectionList) -> Result<(), String> {
-    save_to(&file(), list)
 }
 
 /// The list as places: categories turned into every location their cache may have.
@@ -85,16 +91,30 @@ pub struct Protection {
 }
 
 impl Protection {
+    fn push_place(places: &mut Vec<String>, path: &Path) {
+        let place = normalized(path);
+        // A network rule is compared as written: resolving it can stall for a long time on an
+        // offline share, and this runs on every check.
+        let is_unc = place.starts_with(r"\\");
+        places.push(place);
+        if is_unc {
+            return;
+        }
+        if let Ok(real) = std::fs::canonicalize(path) {
+            places.push(normalized(&real));
+        }
+    }
+
     pub fn from_list(list: &ProtectionList) -> Self {
         let mut places = Vec::new();
         for rule in &list.rules {
             match rule.kind {
-                RuleKind::Path => places.push(normalized(Path::new(&rule.value))),
-                RuleKind::Category => places.extend(
-                    super::known::category_paths(&rule.value)
-                        .iter()
-                        .map(|path| normalized(path)),
-                ),
+                RuleKind::Path => Self::push_place(&mut places, Path::new(&rule.value)),
+                RuleKind::Category => {
+                    for path in super::known::category_paths(&rule.value) {
+                        Self::push_place(&mut places, &path);
+                    }
+                }
             }
         }
         places.retain(|place| !place.is_empty());
@@ -223,6 +243,21 @@ pub async fn space_protection_list() -> Result<ProtectionView, String> {
     blocking(|| load().map(|list| view(&list))).await
 }
 
+fn add_rule_to(path: &Path, rule: Rule) -> Result<ProtectionList, String> {
+    let _guard = IO_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    // A damaged list stops here instead of being replaced by a new, shorter one.
+    let list = with_rule(load_from(path)?, rule);
+    save_to(path, &list)?;
+    Ok(list)
+}
+
+fn remove_rule_from(path: &Path, kind: RuleKind, value: &str) -> Result<ProtectionList, String> {
+    let _guard = IO_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let list = without_rule(load_from(path)?, kind, value);
+    save_to(path, &list)?;
+    Ok(list)
+}
+
 #[tauri::command]
 pub async fn space_protection_add(
     kind: RuleKind,
@@ -237,9 +272,7 @@ pub async fn space_protection_add(
             note: note.filter(|n| !n.trim().is_empty()),
             added_at: crate::sessions::now(),
         };
-        // A damaged list stops here instead of being replaced by a new, shorter one.
-        let list = with_rule(load()?, rule);
-        save(&list)?;
+        let list = add_rule_to(&file(), rule)?;
         Ok(view(&list))
     })
     .await
@@ -251,8 +284,7 @@ pub async fn space_protection_remove(
     value: String,
 ) -> Result<ProtectionView, String> {
     blocking(move || {
-        let list = without_rule(load()?, kind, &value);
-        save(&list)?;
+        let list = remove_rule_from(&file(), kind, &value)?;
         Ok(view(&list))
     })
     .await
@@ -384,5 +416,61 @@ mod tests {
     #[test]
     fn an_empty_protection_protects_nothing() {
         assert!(!Protection::default().is_protected(&PathBuf::from(r"C:\x")));
+    }
+
+    #[test]
+    fn a_unc_rule_is_kept_lexically_and_not_resolved() {
+        let started = std::time::Instant::now();
+        let p = Protection::from_list(&list(vec![path_rule(
+            r"\\stacker-offline-host.invalid\share\keep",
+        )]));
+        // Lexical match only; resolving an unreachable share would take seconds.
+        assert!(started.elapsed() < std::time::Duration::from_secs(2));
+        assert!(p.is_protected(&PathBuf::from(
+            r"\\stacker-offline-host.invalid\share\keep\a.txt"
+        )));
+        assert!(!p.is_protected(&PathBuf::from(
+            r"\\stacker-offline-host.invalid\share\other"
+        )));
+    }
+
+    #[test]
+    fn concurrent_adds_do_not_drop_rules_or_fail() {
+        let temp = tempfile::tempdir().unwrap();
+        let file = temp.path().join("space-protection.json");
+        std::thread::scope(|s| {
+            for i in 0..10 {
+                let file = file.clone();
+                s.spawn(move || {
+                    add_rule_to(&file, path_rule(&format!(r"D:\keep\dir-{i}"))).unwrap();
+                });
+            }
+        });
+        let loaded = load_from(&file).unwrap();
+        assert_eq!(loaded.rules.len(), 10);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn junction_rule_protects_its_real_target_path() {
+        let temp = tempfile::tempdir().unwrap();
+        let real = temp.path().join("real-target");
+        let link = temp.path().join("junction-alias");
+        std::fs::create_dir_all(&real).unwrap();
+        let status = std::process::Command::new("cmd")
+            .args([
+                "/c",
+                "mklink",
+                "/J",
+                &link.to_string_lossy(),
+                &real.to_string_lossy(),
+            ])
+            .status()
+            .unwrap();
+        assert!(status.success(), "mklink /J failed");
+
+        let p = Protection::from_list(&list(vec![path_rule(&link.to_string_lossy())]));
+        assert!(p.is_protected(&real));
+        assert!(p.is_protected(&real.join("nested.txt")));
     }
 }

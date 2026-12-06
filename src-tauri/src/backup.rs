@@ -327,7 +327,11 @@ fn read_preview(path: &Path) -> Option<String> {
     let mut text = String::from_utf8_lossy(&bytes).to_string();
     const LIMIT: usize = 6000;
     if text.len() > LIMIT {
-        text.truncate(LIMIT);
+        let mut end = LIMIT;
+        while end > 0 && !text.is_char_boundary(end) {
+            end -= 1;
+        }
+        text.truncate(end);
         text.push_str("\n…（内容较长，已截断预览）");
     }
     Some(text)
@@ -520,7 +524,7 @@ pub fn clear_backups() -> Result<usize, String> {
     Ok(count)
 }
 
-fn restore_env(backup_path: &str) -> Result<(), String> {
+fn restore_env(backup_path: &Path) -> Result<(), String> {
     let s = std::fs::read_to_string(backup_path).map_err(|e| e.to_string())?;
     let snap: EnvBackup = serde_json::from_str(&s).map_err(|e| format!("环境备份格式错误：{e}"))?;
     let hive = hive_from_name(&snap.hive)?;
@@ -537,7 +541,7 @@ fn restore_env(backup_path: &str) -> Result<(), String> {
 }
 
 #[cfg(windows)]
-fn restore_registry(backup_path: &str) -> Result<(), String> {
+fn restore_registry(backup_path: &Path) -> Result<(), String> {
     use winreg::enums::HKEY_CURRENT_USER;
     use winreg::RegKey;
 
@@ -566,24 +570,68 @@ fn restore_registry(backup_path: &str) -> Result<(), String> {
 }
 
 #[cfg(not(windows))]
-fn restore_registry(_: &str) -> Result<(), String> {
+fn restore_registry(_: &Path) -> Result<(), String> {
     Err("仅支持 Windows".into())
+}
+
+/// Real Windows system folders a restore must never write into. User-level config
+/// (`~/Library/...` on macOS, `%APPDATA%`, OneDrive) is fine: the target comes from Stacker's
+/// own `.origin.json`, so only the OS/program directories are refused.
+#[cfg(windows)]
+fn restore_forbidden(path: &Path) -> bool {
+    use crate::space_analysis::file_removal::is_protected_with;
+    let roots: Vec<PathBuf> = [
+        "WINDIR",
+        "ProgramFiles",
+        "ProgramFiles(x86)",
+        "ProgramW6432",
+    ]
+    .iter()
+    .filter_map(std::env::var_os)
+    .map(PathBuf::from)
+    .collect();
+    is_protected_with(path, &roots)
+        || std::fs::canonicalize(path).is_ok_and(|real| is_protected_with(&real, &roots))
+        || path
+            .parent()
+            .and_then(|parent| std::fs::canonicalize(parent).ok())
+            .is_some_and(|real| is_protected_with(&real, &roots))
+}
+
+#[cfg(not(windows))]
+fn restore_forbidden(_: &Path) -> bool {
+    false
 }
 
 /// 用某个备份还原。文件备份复制回原路径；环境备份恢复对应 PATH/HOME 变量。
 pub fn restore(backup_path: &str, origin: &str) -> Result<(), String> {
-    if origin.starts_with("env://") {
-        return restore_env(backup_path);
+    let p = ensure_backup_path(backup_path)?;
+    let recorded_origin = p
+        .parent()
+        .and_then(read_origin)
+        .ok_or_else(|| "备份缺少来源元数据，拒绝还原".to_string())?;
+    if !origin.is_empty() && origin != recorded_origin {
+        return Err("还原目标与备份记录不一致，拒绝还原".into());
     }
-    if origin.starts_with("reg://") {
-        return restore_registry(backup_path);
+    if recorded_origin.starts_with("env://") {
+        return restore_env(&p);
     }
-    let origin_path = Path::new(origin);
+    if recorded_origin.starts_with("reg://") {
+        return restore_registry(&p);
+    }
+    let origin_path = Path::new(&recorded_origin);
+    // Only real redirections are refused; OneDrive/WOF/dedup reparse points are plain files.
+    if crate::space_analysis::walker::is_symlink_or_junction(origin_path) {
+        return Err("目标路径为符号链接或目录联接，拒绝还原".into());
+    }
+    if restore_forbidden(origin_path) {
+        return Err("目标路径受系统保护，拒绝还原".into());
+    }
     backup_file(origin_path);
     if let Some(parent) = origin_path.parent() {
         std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
-    std::fs::copy(backup_path, origin).map_err(|e| e.to_string())?;
+    std::fs::copy(&p, origin_path).map_err(|e| e.to_string())?;
     Ok(())
 }
 
@@ -636,5 +684,72 @@ mod tests {
         let file = dir.path().join("pip.ini");
         std::fs::write(&file, "[global]\n").unwrap();
         backup_file(&file);
+    }
+
+    #[test]
+    fn read_preview_truncates_multibyte_utf8_without_panicking() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("utf8.txt");
+        let content = "汉".repeat(2001); // 6003 bytes
+        std::fs::write(&file, &content).unwrap();
+
+        let preview = read_preview(&file).expect("preview");
+        assert!(preview.ends_with("\n…（内容较长，已截断预览）"));
+        assert!(preview.starts_with(&"汉".repeat(2000)));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn restore_refuses_a_junction_origin() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("backups");
+        let orig = dir.path().join("orig");
+        let elsewhere = dir.path().join("elsewhere");
+        std::fs::create_dir(&elsewhere).unwrap();
+        std::fs::write(&orig, "v1").unwrap();
+        with_test_root(&root, || {
+            let saved = backup_file(&orig).unwrap();
+            std::fs::remove_file(&orig).unwrap();
+            let created = std::process::Command::new("cmd")
+                .args(["/C", "mklink", "/J"])
+                .arg(&orig)
+                .arg(&elsewhere)
+                .output()
+                .is_ok_and(|o| o.status.success());
+            if !created {
+                return;
+            }
+            let err = restore(&saved.to_string_lossy(), &orig.to_string_lossy()).unwrap_err();
+            assert!(err.contains("符号链接"), "{err}");
+        });
+    }
+
+    #[test]
+    fn restore_rejects_outside_backup_root_and_tampered_origin() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("backups");
+        let orig = dir.path().join("orig.txt");
+        let victim = dir.path().join("victim.txt");
+        let outside = dir.path().join("outside.bak");
+        std::fs::write(&orig, "v1").unwrap();
+        std::fs::write(&victim, "untouched").unwrap();
+        std::fs::write(&outside, "evil").unwrap();
+
+        with_test_root(&root, || {
+            let saved = backup_file(&orig).unwrap();
+            std::fs::write(&orig, "v2").unwrap();
+
+            // Path outside backup_root must fail
+            assert!(restore(&outside.to_string_lossy(), &victim.to_string_lossy()).is_err());
+            assert_eq!(std::fs::read_to_string(&victim).unwrap(), "untouched");
+
+            // Tampered origin must fail
+            assert!(restore(&saved.to_string_lossy(), &victim.to_string_lossy()).is_err());
+            assert_eq!(std::fs::read_to_string(&victim).unwrap(), "untouched");
+
+            // Legitimate restore succeeds
+            restore(&saved.to_string_lossy(), &orig.to_string_lossy()).unwrap();
+            assert_eq!(std::fs::read_to_string(&orig).unwrap(), "v1");
+        });
     }
 }

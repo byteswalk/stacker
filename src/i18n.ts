@@ -2528,6 +2528,20 @@ Object.assign(CURATED_EN, {
   "搜索条目": "Search entries",
   "按类型筛选": "Filter by type",
   "按是否放进 Windows 凭据筛选": "Filter by whether it is in Windows Credential Manager",
+  "备份缺少来源元数据，拒绝还原": "Backup is missing origin metadata; restore refused",
+  "还原目标与备份记录不一致，拒绝还原": "Restore target does not match backup record; restore refused",
+  "目标路径为符号链接或目录联接，拒绝还原": "Target path is a symlink or junction; restore refused",
+  "目标路径受系统保护，拒绝还原": "Target path is system-protected; restore refused",
+  "配置字段不能包含换行符": "Configuration fields cannot contain newline characters",
+  "npmrc 凭据字段不能包含换行符": "npmrc credential fields cannot contain newline characters",
+  "自定义源凭据包含非法换行符": "Custom source credentials contain invalid newline characters",
+  "Python 版本号异常，已拒绝操作": "Invalid Python version; operation refused",
+  "pyenv 参数包含非法字符，已拒绝执行": "pyenv argument contains invalid characters; execution refused",
+  "无法解析 versions 目录：": "Failed to resolve versions directory: ",
+  "无法解析 Python 版本目录：": "Failed to resolve Python version directory: ",
+  "Python 版本目录越界，已拒绝卸载": "Python version directory is out of bounds; uninstall refused",
+  "代理主机地址包含非法字符": "Proxy host contains invalid characters",
+  "目标文件名冲突过多，已跳过": "Too many destination filename conflicts; skipped",
 });
 
 const EN = { ...GENERATED_EN, ...CURATED_EN };

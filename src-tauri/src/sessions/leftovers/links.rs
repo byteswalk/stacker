@@ -241,8 +241,30 @@ fn touched_cached(session: &Session, env: &Env) -> Vec<PathBuf> {
     paths
 }
 
+fn project_of_cached(
+    path: &Path,
+    env: &Env,
+    cache: &mut HashMap<PathBuf, Option<PathBuf>>,
+    on_probe: Option<&mut usize>,
+) -> Option<PathBuf> {
+    let key = match path.parent() {
+        Some(parent) if path.extension().is_some() && !path.is_dir() => parent,
+        _ => path,
+    };
+    if let Some(cached) = cache.get(key) {
+        return cached.clone();
+    }
+    if let Some(count) = on_probe {
+        *count += 1;
+    }
+    let found = project_of(key, env);
+    cache.insert(key.to_path_buf(), found.clone());
+    found
+}
+
 /// Every Claude, Codex and Antigravity session with the project roots it worked in.
 pub fn link(sessions: &[Session], env: &Env) -> Vec<(String, Vec<PathBuf>)> {
+    let mut cache: HashMap<PathBuf, Option<PathBuf>> = HashMap::new();
     sessions
         .iter()
         .filter(|s| matches!(s.agent, Agent::Claude | Agent::Codex | Agent::Antigravity))
@@ -250,11 +272,11 @@ pub fn link(sessions: &[Session], env: &Env) -> Vec<(String, Vec<PathBuf>)> {
             let cwd = lexical(Path::new(&s.project.path));
             let mut roots: BTreeSet<PathBuf> = BTreeSet::new();
             let own = (!s.project.path.is_empty())
-                .then(|| project_of(&cwd, env))
+                .then(|| project_of_cached(&cwd, env, &mut cache, None))
                 .flatten();
             let inside_cwd = |p: &Path| s.project.path.is_empty() || inside(&norm(p), &norm(&cwd));
             for path in touched_cached(s, env).iter().filter(|p| inside_cwd(p)) {
-                roots.extend(project_of(path, env));
+                roots.extend(project_of_cached(path, env, &mut cache, None));
             }
             roots.extend(own);
             (s.id.clone(), roots.into_iter().collect())
@@ -629,5 +651,28 @@ mod tests {
                 .1
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn two_thousand_paths_in_same_folder_probe_only_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let e = env(dir.path());
+        let proj = project(dir.path(), "work/app", "Cargo.toml");
+        let src = proj.join("src");
+        fs::create_dir_all(&src).unwrap();
+
+        let mut cache = HashMap::new();
+        let mut probes = 0usize;
+        for i in 0..2000 {
+            let p = src.join(format!("file_{i}.rs"));
+            let found = project_of_cached(&p, &e, &mut cache, Some(&mut probes));
+            assert_eq!(found.as_deref(), Some(proj.as_path()));
+        }
+        assert_eq!(probes, 1);
+
+        // A project directory whose name contains a dot (e.g. `work/my.app`) must still be found.
+        let dotted = project(dir.path(), "work/my.app", "Cargo.toml");
+        let found_dotted = project_of_cached(&dotted, &e, &mut cache, None);
+        assert_eq!(found_dotted.as_deref(), Some(dotted.as_path()));
     }
 }

@@ -1016,6 +1016,32 @@ fn maven_local_repository(path: &Path) -> Option<String> {
     (!value.is_empty()).then(|| value.to_string())
 }
 
+pub(crate) fn xml_escape(value: &str) -> String {
+    value
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&apos;")
+}
+
+fn maven_mirror_block(mirror: &Mirror) -> String {
+    format!(
+        "    <mirror>\n      <id>stacker-mirror</id>\n      <mirrorOf>central</mirrorOf>\n      <name>{}</name>\n      <url>{}</url>\n    </mirror>\n",
+        xml_escape(&mirror.name),
+        xml_escape(&mirror.url)
+    )
+}
+
+fn maven_proxies_inner(mirror: &Mirror, proxy: &ToolProxy) -> String {
+    let host = xml_escape(&proxy.host);
+    let non = xml_escape(&no_proxy_hosts(mirror));
+    format!(
+        "    <proxy>\n      <id>stacker-http</id>\n      <active>true</active>\n      <protocol>http</protocol>\n      <host>{host}</host>\n      <port>{port}</port>\n      <nonProxyHosts>{non}</nonProxyHosts>\n    </proxy>\n    <proxy>\n      <id>stacker-https</id>\n      <active>true</active>\n      <protocol>https</protocol>\n      <host>{host}</host>\n      <port>{port}</port>\n      <nonProxyHosts>{non}</nonProxyHosts>\n    </proxy>\n",
+        port = proxy.port
+    )
+}
+
 fn maven_settings_template(
     mirror: &Mirror,
     proxy: Option<&ToolProxy>,
@@ -1023,33 +1049,228 @@ fn maven_settings_template(
 ) -> String {
     let mut out = String::from("<settings>\n");
     if let Some(path) = local_repository {
-        out.push_str(&format!("  <localRepository>{path}</localRepository>\n"));
+        out.push_str(&format!(
+            "  <localRepository>{}</localRepository>\n",
+            xml_escape(path)
+        ));
     }
     if mirror.id != "official" && !mirror.url.trim().is_empty() {
-        out.push_str(&format!(
-            "  <mirrors>\n    <mirror>\n      <id>stacker-mirror</id>\n      <mirrorOf>central</mirrorOf>\n      <name>{}</name>\n      <url>{}</url>\n    </mirror>\n  </mirrors>\n",
-            mirror.name, mirror.url
-        ));
+        out.push_str("  <mirrors>\n");
+        out.push_str(&maven_mirror_block(mirror));
+        out.push_str("  </mirrors>\n");
     }
     if let Some(proxy) = proxy {
-        let non = no_proxy_hosts(mirror);
-        out.push_str(&format!(
-            "  <proxies>\n    <proxy>\n      <id>stacker-http</id>\n      <active>true</active>\n      <protocol>http</protocol>\n      <host>{}</host>\n      <port>{}</port>\n      <nonProxyHosts>{}</nonProxyHosts>\n    </proxy>\n    <proxy>\n      <id>stacker-https</id>\n      <active>true</active>\n      <protocol>https</protocol>\n      <host>{}</host>\n      <port>{}</port>\n      <nonProxyHosts>{}</nonProxyHosts>\n    </proxy>\n  </proxies>\n",
-            proxy.host, proxy.port, non, proxy.host, proxy.port, non
-        ));
+        out.push_str("  <proxies>\n");
+        out.push_str(&maven_proxies_inner(mirror, proxy));
+        out.push_str("  </proxies>\n");
     }
     out.push_str("</settings>\n");
     out
+}
+
+fn find_tag_outside_comments(xml: &str, needle: &str, from: usize) -> Option<usize> {
+    let mut pos = from;
+    while pos < xml.len() {
+        let next_comment = xml[pos..].find("<!--").map(|i| pos + i);
+        let next_match = xml[pos..].find(needle).map(|i| pos + i);
+        match (next_comment, next_match) {
+            (_, None) => return None,
+            (Some(c), Some(m)) if c < m => {
+                pos = xml[c + 4..].find("-->").map(|e| c + 4 + e + 3)?;
+            }
+            (_, Some(m)) => return Some(m),
+        }
+    }
+    None
+}
+
+fn rfind_tag_outside_comments(xml: &str, needle: &str) -> Option<usize> {
+    let mut last = None;
+    let mut pos = 0;
+    while let Some(m) = find_tag_outside_comments(xml, needle, pos) {
+        last = Some(m);
+        pos = m + needle.len();
+    }
+    last
+}
+
+/// Removes child `<item_tag>...</item_tag>` blocks containing any of `ids` inside `<container_tag>...</container_tag>`,
+/// and optionally inserts `replacement_inner`. Removes `<container_tag>` if it becomes empty.
+fn upsert_xml_section(
+    xml: &str,
+    container_tag: &str,
+    item_tag: &str,
+    ids_to_strip: &[&str],
+    replacement_inner: Option<&str>,
+) -> String {
+    let open_c = format!("<{container_tag}>");
+    let close_c = format!("</{container_tag}>");
+    let open_i = format!("<{item_tag}>");
+    let close_i = format!("</{item_tag}>");
+
+    if let Some(c_start) = find_tag_outside_comments(xml, &open_c, 0) {
+        let inner_start = c_start + open_c.len();
+        if let Some(c_end_rel) = find_tag_outside_comments(xml, &close_c, inner_start) {
+            let inner = &xml[inner_start..c_end_rel];
+            let mut kept = String::new();
+            let mut pos = 0;
+            while let Some(item_s) = find_tag_outside_comments(inner, &open_i, pos) {
+                let Some(close_pos) = find_tag_outside_comments(inner, &close_i, item_s) else {
+                    break;
+                };
+                let item_e = close_pos + close_i.len();
+                let block = &inner[item_s..item_e];
+                let matches_id = ids_to_strip
+                    .iter()
+                    .any(|id| block.contains(&format!("<id>{id}</id>")));
+                if !matches_id {
+                    kept.push_str(&inner[pos..item_e]);
+                } else {
+                    // Trim trailing whitespace before the stripped block up to the preceding newline
+                    let prefix = &inner[pos..item_s];
+                    let trimmed = prefix.trim_end_matches([' ', '\t']);
+                    kept.push_str(trimmed);
+                }
+                pos = item_e;
+            }
+            kept.push_str(&inner[pos..]);
+            if let Some(add) = replacement_inner {
+                if !kept.ends_with('\n') && !kept.is_empty() {
+                    kept.push('\n');
+                }
+                if kept.trim().is_empty() {
+                    kept = format!("\n{add}  ");
+                } else {
+                    kept = format!("{}\n{add}  ", kept.trim_end());
+                }
+            }
+            let c_end = c_end_rel + close_c.len();
+            let mut result = String::with_capacity(xml.len() + 256);
+            if kept.trim().is_empty() {
+                // Remove the empty container block and any leading spaces on its line
+                let before = xml[..c_start].trim_end_matches([' ', '\t']);
+                let after = xml[c_end..].strip_prefix('\n').unwrap_or(&xml[c_end..]);
+                result.push_str(before);
+                result.push_str(after);
+            } else {
+                result.push_str(&xml[..inner_start]);
+                result.push_str(&kept);
+                result.push_str(&xml[c_end_rel..]);
+            }
+            return result;
+        }
+    }
+
+    if let Some(add) = replacement_inner {
+        if let Some(end_idx) = rfind_tag_outside_comments(xml, "</settings>") {
+            let mut result = String::with_capacity(xml.len() + add.len() + 64);
+            result.push_str(&xml[..end_idx]);
+            if !result.ends_with('\n') {
+                result.push('\n');
+            }
+            result.push_str(&format!("  <{container_tag}>\n{add}  </{container_tag}>\n"));
+            result.push_str(&xml[end_idx..]);
+            return result;
+        }
+    }
+    xml.to_string()
+}
+
+fn settings_inner_is_empty(xml: &str) -> bool {
+    let Some(open_pos) = find_tag_outside_comments(xml, "<settings", 0) else {
+        return true;
+    };
+    let Some(gt_rel) = xml[open_pos..].find('>') else {
+        return true;
+    };
+    let start = open_pos + gt_rel + 1;
+    let Some(end) = rfind_tag_outside_comments(xml, "</settings>") else {
+        return true;
+    };
+    end >= start && xml[start..end].trim().is_empty()
+}
+
+pub(crate) fn upsert_maven_server(
+    existing: Option<&str>,
+    url: &str,
+    username: &str,
+    password: &str,
+) -> String {
+    let base = match existing {
+        Some(text) if text.contains("<settings") && text.contains("</settings>") => {
+            text.to_string()
+        }
+        _ => "<settings>\n</settings>\n".to_string(),
+    };
+    let server_inner = format!(
+        "    <server>\n      <id>stacker-mirror</id>\n      <username>{}</username>\n      <password>{}</password>\n    </server>\n",
+        xml_escape(username),
+        xml_escape(password)
+    );
+    let mirror = Mirror {
+        id: "custom".into(),
+        name: "stacker".into(),
+        url: url.into(),
+        host: String::new(),
+    };
+    let mirror_inner = maven_mirror_block(&mirror);
+    let with_server = upsert_xml_section(
+        &base,
+        "servers",
+        "server",
+        &["stacker-mirror"],
+        Some(&server_inner),
+    );
+    upsert_xml_section(
+        &with_server,
+        "mirrors",
+        "mirror",
+        &["stacker-mirror"],
+        Some(&mirror_inner),
+    )
 }
 
 fn maven_apply(
     path: PathBuf,
     mirror: &Mirror,
     proxy: Option<&ToolProxy>,
-    _proxy_requested: bool,
+    proxy_requested: bool,
 ) -> Result<(), String> {
+    let existing = read_text(&path);
     let local_repository = maven_local_repository(&path);
     backup::backup_file(&path);
+
+    if let Some(existing_xml) = existing.as_deref() {
+        if existing_xml.contains("<settings") && existing_xml.contains("</settings>") {
+            let mirror_inner = (mirror.id != "official" && !mirror.url.trim().is_empty())
+                .then(|| maven_mirror_block(mirror));
+            let mut updated = upsert_xml_section(
+                existing_xml,
+                "mirrors",
+                "mirror",
+                &["stacker-mirror"],
+                mirror_inner.as_deref(),
+            );
+            if proxy_requested {
+                let proxy_inner = proxy.map(|p| maven_proxies_inner(mirror, p));
+                updated = upsert_xml_section(
+                    &updated,
+                    "proxies",
+                    "proxy",
+                    &["stacker-http", "stacker-https"],
+                    proxy_inner.as_deref(),
+                );
+            }
+            if mirror.id == "official" && proxy.is_none() && settings_inner_is_empty(&updated) {
+                if path.exists() {
+                    std::fs::remove_file(&path).map_err(|e| e.to_string())?;
+                }
+                return Ok(());
+            }
+            return write_text(&path, &updated);
+        }
+    }
+
     if mirror.id == "official" && proxy.is_none() {
         if let Some(local_repository) = local_repository.as_deref() {
             write_text(
@@ -1088,7 +1309,11 @@ fn gradle_proxy_has_at(init_path: &Path) -> bool {
 }
 
 fn groovy_single_escape(value: &str) -> String {
-    value.replace('\\', "\\\\").replace('\'', "\\'")
+    value
+        .replace('\\', "\\\\")
+        .replace('\'', "\\'")
+        .replace('\r', "\\r")
+        .replace('\n', "\\n")
 }
 
 fn gradle_init_template(mirror: &Mirror, proxy: Option<&ToolProxy>) -> String {
@@ -1134,22 +1359,34 @@ fn gradle_apply(
     write_text(&init_path, &gradle_init_template(mirror, proxy))
 }
 
+fn validate_proxy_host(host: &str) -> Result<(), String> {
+    if host.is_empty()
+        || !host
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '.' | '_' | ':' | '-'))
+    {
+        return Err("代理主机地址包含非法字符".into());
+    }
+    Ok(())
+}
+
 fn parse_proxy(
     proxy_enabled: Option<bool>,
     proxy_host: Option<String>,
     proxy_port: Option<u16>,
-) -> Option<ToolProxy> {
+) -> Result<Option<ToolProxy>, String> {
     if proxy_enabled != Some(true) {
-        return None;
+        return Ok(None);
     }
     let host = proxy_host
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| "127.0.0.1".into());
-    Some(ToolProxy {
+    validate_proxy_host(&host)?;
+    Ok(Some(ToolProxy {
         host,
         port: proxy_port.unwrap_or(7890),
-    })
+    }))
 }
 
 fn configured_mirror(tool_id: &str, path: &Path) -> Option<Mirror> {
@@ -1445,7 +1682,7 @@ pub fn apply_source(
         .iter()
         .find(|m| m.id == mirror_id)
         .ok_or("未知镜像")?;
-    let proxy = parse_proxy(proxy_enabled, proxy_host, proxy_port);
+    let proxy = parse_proxy(proxy_enabled, proxy_host, proxy_port)?;
     let written = proxy.as_ref().map(|p| format!("{}:{}", p.host, p.port));
     match tool.handler.as_str() {
         "maven_settings" if proxy_enabled.is_some() => {
@@ -1514,7 +1751,7 @@ pub fn apply_source_file(
     if target.as_os_str().is_empty() {
         return Err("请先选择配置文件".into());
     }
-    let proxy = parse_proxy(proxy_enabled, proxy_host, proxy_port);
+    let proxy = parse_proxy(proxy_enabled, proxy_host, proxy_port)?;
     match tool.handler.as_str() {
         "maven_settings" => maven_apply(target, mirror, proxy.as_ref(), proxy_enabled.is_some()),
         "gradle_init" => gradle_apply(target, mirror, proxy.as_ref(), proxy_enabled.is_some()),
@@ -1856,21 +2093,57 @@ fn ping_host(host: &str) -> Option<u64> {
     best
 }
 
-/// 并行测一批主机的连接延迟（毫秒）。host 为空的跳过。
+fn dedup_non_empty_hosts(hosts: Vec<String>) -> Vec<String> {
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    for h in hosts {
+        let trimmed = h.trim();
+        if !trimmed.is_empty() && seen.insert(trimmed.to_string()) {
+            out.push(trimmed.to_string());
+        }
+    }
+    out
+}
+
+/// 并行测一批主机的连接延迟（毫秒）。host 为空的跳过，重复项去重并限制最大并发线程数。
 #[tauri::command]
 pub async fn speedtest_hosts(hosts: Vec<String>) -> Vec<HostPing> {
     tauri::async_runtime::spawn_blocking(move || {
-        let handles: Vec<_> = hosts
-            .into_iter()
-            .filter(|h| !h.trim().is_empty())
-            .map(|h| {
-                std::thread::spawn(move || HostPing {
+        const MAX_CONCURRENCY: usize = 12;
+        let unique = dedup_non_empty_hosts(hosts);
+        if unique.is_empty() {
+            return Vec::new();
+        }
+        let workers = unique.len().min(MAX_CONCURRENCY);
+        let queue = std::sync::Arc::new(std::sync::Mutex::new(std::collections::VecDeque::from(
+            unique,
+        )));
+        let results = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let mut handles = Vec::with_capacity(workers);
+        for _ in 0..workers {
+            let queue = std::sync::Arc::clone(&queue);
+            let results = std::sync::Arc::clone(&results);
+            handles.push(std::thread::spawn(move || loop {
+                let next = queue.lock().ok().and_then(|mut q| q.pop_front());
+                let Some(h) = next else {
+                    break;
+                };
+                let ping = HostPing {
                     ms: ping_host(&h),
                     host: h,
-                })
-            })
-            .collect();
-        handles.into_iter().filter_map(|h| h.join().ok()).collect()
+                };
+                if let Ok(mut out) = results.lock() {
+                    out.push(ping);
+                }
+            }));
+        }
+        for h in handles {
+            let _ = h.join();
+        }
+        results
+            .lock()
+            .map(|mut v| std::mem::take(&mut *v))
+            .unwrap_or_default()
     })
     .await
     .unwrap_or_default()
@@ -2144,5 +2417,106 @@ mod proxy_location_tests {
         let init = dir.path().join("init.gradle");
         std::fs::write(&init, gradle_init_template(&mirror, Some(&proxy))).unwrap();
         assert_eq!(gradle_proxy_at(&init).as_deref(), Some("127.0.0.1:7890"));
+    }
+
+    #[test]
+    fn maven_xml_escapes_special_chars_and_parse_proxy_rejects_injection() {
+        let mirror = Mirror {
+            id: "corp".into(),
+            name: "R&D <test>".into(),
+            url: "https://repo.example/a?x=1&y=2".into(),
+            host: "repo.example".into(),
+        };
+        let xml = maven_settings_template(&mirror, None, Some(r"D:\m2\<repo>&1"));
+        assert!(xml.contains("<name>R&amp;D &lt;test&gt;</name>"), "{xml}");
+        assert!(
+            xml.contains("<url>https://repo.example/a?x=1&amp;y=2</url>"),
+            "{xml}"
+        );
+        assert!(
+            xml.contains("<localRepository>D:\\m2\\&lt;repo&gt;&amp;1</localRepository>"),
+            "{xml}"
+        );
+
+        assert!(parse_proxy(Some(true), Some("127.0.0.1".into()), Some(7890)).is_ok());
+        assert!(parse_proxy(
+            Some(true),
+            Some("bad'\nRuntime.exec('x')".into()),
+            Some(7890)
+        )
+        .is_err());
+        assert!(parse_proxy(Some(true), Some("host'quote".into()), Some(7890)).is_err());
+        assert_eq!(groovy_single_escape("a'b\nc\rd"), "a\\'b\\nc\\rd");
+    }
+
+    #[test]
+    fn maven_apply_preserves_existing_servers_and_profiles() {
+        let dir = tempfile::tempdir().unwrap();
+        let settings = dir.path().join("settings.xml");
+        let original = "<settings>\n  <localRepository>D:\\m2\\repo</localRepository>\n  <servers>\n    <server>\n      <id>corp-nexus</id>\n      <username>alice</username>\n    </server>\n  </servers>\n  <profiles>\n    <profile>\n      <id>corp</id>\n    </profile>\n  </profiles>\n</settings>\n";
+        std::fs::write(&settings, original).unwrap();
+
+        let aliyun = Mirror {
+            id: "aliyun".into(),
+            name: "Aliyun".into(),
+            url: "https://maven.aliyun.com/repository/public".into(),
+            host: "maven.aliyun.com".into(),
+        };
+        let official = Mirror {
+            id: "official".into(),
+            name: "Official".into(),
+            url: String::new(),
+            host: String::new(),
+        };
+        backup::with_test_root(&dir.path().join("backups"), || {
+            maven_apply(settings.clone(), &aliyun, None, false).unwrap();
+            let after_mirror = std::fs::read_to_string(&settings).unwrap();
+            assert!(
+                after_mirror.contains("<id>corp-nexus</id>"),
+                "{after_mirror}"
+            );
+            assert!(after_mirror.contains("<id>corp</id>"), "{after_mirror}");
+            assert!(after_mirror.contains("maven.aliyun.com"), "{after_mirror}");
+
+            maven_apply(settings.clone(), &official, None, false).unwrap();
+            let after_official = std::fs::read_to_string(&settings).unwrap();
+            assert!(settings.exists());
+            assert!(
+                after_official.contains("<id>corp-nexus</id>"),
+                "{after_official}"
+            );
+            assert!(after_official.contains("<id>corp</id>"), "{after_official}");
+            assert!(after_official.contains("D:\\m2\\repo"), "{after_official}");
+            assert!(
+                !after_official.contains("stacker-mirror"),
+                "{after_official}"
+            );
+
+            // Commented-out <mirrors> in standard Maven settings.xml with xmlns must be ignored
+            let with_comment = "<settings xmlns=\"http://maven.apache.org/SETTINGS/1.0.0\">\n  <!--\n  <mirrors>\n    <mirror><id>example</id></mirror>\n  </mirrors>\n  -->\n  <servers>\n    <server><id>corp</id></server>\n  </servers>\n</settings>\n";
+            std::fs::write(&settings, with_comment).unwrap();
+            maven_apply(settings.clone(), &aliyun, None, false).unwrap();
+            let after_comment = std::fs::read_to_string(&settings).unwrap();
+            let comment_end = after_comment.find("-->").unwrap();
+            let mirror_pos = after_comment.find("maven.aliyun.com").unwrap();
+            assert!(
+                mirror_pos > comment_end,
+                "active mirror must be inserted outside XML comment: {after_comment}"
+            );
+            assert!(after_comment.contains("<id>corp</id>"), "{after_comment}");
+        });
+    }
+
+    #[test]
+    fn dedup_non_empty_hosts_removes_duplicates_and_blanks() {
+        let hosts = dedup_non_empty_hosts(vec![
+            "".into(),
+            "  ".into(),
+            "a.example".into(),
+            "b.example".into(),
+            "a.example".into(),
+            " b.example ".into(),
+        ]);
+        assert_eq!(hosts, vec!["a.example", "b.example"]);
     }
 }

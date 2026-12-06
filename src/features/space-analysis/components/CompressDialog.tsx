@@ -134,7 +134,7 @@ export function CompressDialog({ files, onClose, onDone }: {
       }
     } catch (error) {
       setMode("idle");
-      toast(String(error), "err");
+      toast(String(error) === "E_BUSY" ? tr("已有压缩任务正在进行，请等它完成。") : String(error), "err");
     }
   }
 

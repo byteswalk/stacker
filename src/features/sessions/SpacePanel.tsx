@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useI18n } from "../../i18n";
 import { useToast } from "../../ui";
 import { formatSpaceBytes as bytes } from "../space-analysis/components/SpaceOverview";
@@ -35,16 +35,27 @@ export function SpacePanel() {
   const [settings, setSettings] = useState(false);
   const [showAll, setShowAll] = useState({ shared: false, sessions: false });
 
+  const loadSeq = useRef(0);
+
   const load = useCallback(async (refresh: boolean) => {
+    const seq = ++loadSeq.current;
     setLoading(true);
+    setAsking(false);
     try {
       const next = await scanLeftovers(refresh);
+      if (seq !== loadSeq.current) return;
       setReport(next);
+      if (refresh) setVerdicts([]);
       // A ticked item the new report no longer lists cannot be cleaned or counted.
       const ids = new Set([...next.shared.flatMap((p) => p.items), ...next.sessions.flatMap((s) => s.items)].map((i) => i.id));
       setPicked((now) => { const kept = [...now].filter((id) => ids.has(id)); return kept.length === now.size ? now : new Set(kept); });
       setError("");
-    } catch (e) { setError(errorMessage(e)); } finally { setLoading(false); }
+    } catch (e) {
+      if (seq !== loadSeq.current) return;
+      setError(errorMessage(e));
+    } finally {
+      if (seq === loadSeq.current) setLoading(false);
+    }
   }, []);
   useEffect(() => { void load(false); }, [load]);
 
@@ -77,21 +88,29 @@ export function SpacePanel() {
 
   async function askAi() {
     if (!report) return;
+    const seq = loadSeq.current;
     setAsking(true);
     try {
       const ids = report.shared.flatMap((p) => p.items).filter((i) => !i.blocked).map((i) => i.id);
       const got = await reviewSpace(ids);
+      if (seq !== loadSeq.current) return;
       setVerdicts(got);
       // The AI can only hold an item back: anything it marks keep leaves the selection.
       const kept = new Set(got.filter((v) => v.keep).map((v) => v.id));
       setPicked((now) => new Set([...now].filter((id) => !kept.has(id))));
       toast(got.length ? tr("AI 给出了 {n} 条建议").replace("{n}", String(got.length)) : tr("AI 没有发现需要保留的项"), "ok");
-    } catch (e) { toast(tr(errorMessage(e)), "err"); } finally { setAsking(false); }
+    } catch (e) {
+      if (seq !== loadSeq.current) return;
+      toast(tr(errorMessage(e)), "err");
+    } finally {
+      if (seq === loadSeq.current) setAsking(false);
+    }
   }
+
+  const total = useMemo(() => (report ? selectedBytes(report, picked) : 0), [report, picked]);
 
   if (!report) return <div className="sp-page">{error ? <p role="alert" className="session-error">{tr(error)}</p> : <p className="session-note"><i className="ti ti-loader spin" /> {tr("正在统计会话空间…")}</p>}</div>;
 
-  const total = selectedBytes(report, picked);
   return <div className="sp-page">
     <div className="sp-toolbar">
       {(["", "claude", "codex", "antigravity"] as Agent[]).map((a) => <button key={a || "all"} className={`sp-chip ${agent === a ? "on" : ""}`} onClick={() => setAgent(a)}>{a === "" ? tr("全部") : a === "claude" ? "Claude Code" : a === "codex" ? "Codex" : "Antigravity"}</button>)}

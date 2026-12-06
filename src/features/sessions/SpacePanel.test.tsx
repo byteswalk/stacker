@@ -95,5 +95,61 @@ describe("SpacePanel", () => {
     await act(async () => { host.querySelector<HTMLButtonElement>("button[aria-label=重新扫描]")!.click(); });
     expect(host.textContent).toContain("还没选");
   });
+
+  it("ignores stale out-of-order scan and AI review responses", async () => {
+    let resolveSlowScan!: (r: SpaceReport) => void;
+    let resolveFastScan!: (r: SpaceReport) => void;
+    let resolveStaleAi!: (v: unknown) => void;
+    let scanCount = 0;
+
+    const staleReport: SpaceReport = {
+      ...report,
+      shared: [{ ...report.shared[0], key: "stale", name: "stale-project" }],
+    };
+    const freshReport: SpaceReport = {
+      ...report,
+      shared: [{ ...report.shared[0], key: "fresh", name: "fresh-project" }],
+    };
+
+    vi.mocked(invoke).mockImplementation((command: string) => {
+      if (command === "leftovers_scan") {
+        scanCount += 1;
+        if (scanCount === 1) return new Promise((r) => { resolveSlowScan = r; });
+        return new Promise((r) => { resolveFastScan = r; });
+      }
+      if (command === "leftovers_ai_review") {
+        return new Promise((r) => { resolveStaleAi = r; });
+      }
+      return Promise.resolve(null);
+    });
+
+    // Tick the item on the initial report, then start AI review (will stay pending)
+    const box = host.querySelector<HTMLInputElement>("input[type=checkbox][aria-label=datluma]")!;
+    await act(async () => { box.click(); });
+    expect(host.textContent).toContain("已选 1 项");
+
+    const aiBtn = [...host.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent?.includes("AI 分析"))!;
+    await act(async () => { aiBtn.click(); });
+
+    // Trigger two overlapping refresh scans before React disables the button
+    const refreshBtn = host.querySelector<HTMLButtonElement>("button[aria-label=重新扫描]")!;
+    await act(async () => {
+      refreshBtn.click();
+      refreshBtn.click();
+    });
+
+    // Newer scan resolves first
+    await act(async () => { resolveFastScan(freshReport); });
+    expect(host.textContent).toContain("fresh-project");
+
+    // Stale scan and stale AI review resolve later — neither may overwrite the new report or unpick the new item
+    await act(async () => {
+      resolveSlowScan(staleReport);
+      resolveStaleAi([{ id: "k|Build|target", keep: true, reason: "old" }]);
+    });
+    expect(host.textContent).toContain("fresh-project");
+    expect(host.textContent).not.toContain("stale-project");
+    expect(host.textContent).toContain("已选 1 项");
+  });
 });
 

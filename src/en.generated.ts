@@ -3779,4 +3779,12 @@ export const GENERATED_EN: Record<string, string> = {
   "会影响：": "Affects: ",
   "把会话记录里的截图缩小到模型实际接收的尺寸（Claude 长边 1568，Codex 短边 768），格式不变、文字全留，模型看到的内容不变。": "Shrinks screenshots in transcripts to the size the model receives (Claude: long edge 1568; Codex: short edge 768), in the same format with all text kept; what the model sees does not change.",
   "是桌面或下载文件夹": "It is the Desktop or Downloads folder",
+  "安装程序不支持静默安装，已打开官方安装窗口：请按窗口提示点击「安装 / Install」并等待完成（完成后 Stacker 会自动检测状态）…": "installer does not support silent install, so the official installer window is open: click Install and wait for it to finish (Stacker detects the result automatically)…",
+  "安装程序不支持静默安装（退出代码 ": "installer does not support silent install (exit code ",
+  "），已为你打开官方安装窗口：请按窗口提示点击下一步完成安装（完成后 Stacker 会自动检测状态）…": "), so the official installer window is open: follow its steps to finish (Stacker detects the result automatically)…",
+  "以编程智能体为核心的新版 Qoder Windows 桌面应用（安装时会弹出官方安装窗口，按提示完成即可）。": "The new agent-first Qoder Windows desktop app (the official installer window opens during install; follow its steps).",
+  "DeepSeek Harness Windows 桌面应用，内置 dsh 运行时与本地工作台。": "DeepSeek Harness Windows desktop app with the built-in dsh runtime and local workbench.",
+  "Hermes 原生桌面应用，与 CLI 共用智能体运行时、配置、会话和技能（安装时会弹出官方安装窗口，点击 Install 后等待完成即可）。": "Hermes native desktop app that shares the agent runtime, configuration, sessions and skills with the CLI (the official installer window opens; click Install and wait for it to finish).",
+  "MiniMax Code 国际版桌面智能体，通过 Microsoft Store 安装（需将 Windows 系统区域设为非中国区，否则可从官网下载安装包）。": "MiniMax Code international desktop agent, installed from the Microsoft Store (needs a Windows region outside China; otherwise download the installer from the official site).",
+  "已有压缩任务正在进行，请等它完成。": "A compression task is already running. Wait for it to finish.",
 };

@@ -1,12 +1,33 @@
 //! Preview → re-verify → delete for selected footprint items.
 use super::ledger::{ItemPaths, Scan};
 use super::model::{FootprintItem, FootprintKind};
+use crate::space_analysis::protection::Protection;
 use crate::space_analysis::walker::is_link_or_reparse_point;
 use serde::Serialize;
 use std::collections::HashMap;
 use std::fs;
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
+
+static RUNNING: AtomicBool = AtomicBool::new(false);
+
+struct RunningGuard;
+
+impl RunningGuard {
+    fn acquire() -> Result<Self, String> {
+        RUNNING
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .map(|_| Self)
+            .map_err(|_| "E_BUSY".to_string())
+    }
+}
+
+impl Drop for RunningGuard {
+    fn drop(&mut self) {
+        RUNNING.store(false, Ordering::Release);
+    }
+}
 
 const PREVIEW_SECONDS: u64 = 600;
 
@@ -137,8 +158,16 @@ pub fn verify(
 
 /// Deletes one item's paths; each must be a non-link path inside its root.
 pub fn delete_item(paths: &ItemPaths) -> Result<(), String> {
+    let protection = crate::space_analysis::protection::current()?;
+    delete_item_with(paths, &protection)
+}
+
+fn delete_item_with(paths: &ItemPaths, protection: &Protection) -> Result<(), String> {
     let root = fs::canonicalize(&paths.root).map_err(|_| "E_PATH".to_string())?;
     for path in &paths.paths {
+        if protection.is_protected(path) {
+            return Err("E_PROTECTED".into());
+        }
         let Ok(meta) = fs::symlink_metadata(path) else {
             continue;
         };
@@ -148,6 +177,9 @@ pub fn delete_item(paths: &ItemPaths) -> Result<(), String> {
         let real = fs::canonicalize(path).map_err(|_| "E_PATH".to_string())?;
         if real == root || !real.starts_with(&root) {
             return Err("E_PATH".into());
+        }
+        if protection.is_protected(&real) {
+            return Err("E_PROTECTED".into());
         }
     }
     for path in &paths.paths {
@@ -184,9 +216,9 @@ pub fn preview(ids: Vec<String>) -> Result<CleanupPreview, String> {
 
 /// Starts the job; the fresh scan and verification run in the background.
 pub fn execute(token: String) -> Result<CleanupJob, String> {
-    if job().is_some_and(|j| matches!(j.state.as_str(), "verifying" | "running")) {
-        return Err("E_BUSY".into());
-    }
+    let guard = RunningGuard::acquire()?;
+    // Refuse up front when the protection list is unreadable; it is read again per item.
+    crate::space_analysis::protection::current()?;
     let stored = PREVIEWS
         .lock()
         .map_err(crate::sessions::err)?
@@ -204,6 +236,7 @@ pub fn execute(token: String) -> Result<CleanupJob, String> {
     publish(&state);
     let started = state.clone();
     std::thread::spawn(move || {
+        let _guard = guard;
         let checked = super::run_scan()
             .and_then(|scan| verify(&scan, &stored.ids, &stored.bytes).map(|items| (scan, items)));
         let (scan, items) = match checked {
@@ -222,6 +255,8 @@ pub fn execute(token: String) -> Result<CleanupJob, String> {
                 .paths
                 .get(&item.id)
                 .ok_or_else(|| "E_CHANGED".to_string())
+                // Re-read the list for every item so a rule added mid-run is honoured; an
+                // unreadable list fails the item (closed).
                 .and_then(delete_item);
             let freed = if result.is_ok() { item.bytes } else { 0 };
             state.freed += freed;
@@ -339,5 +374,35 @@ mod tests {
             paths: vec![root.clone()],
         };
         assert_eq!(delete_item(&root_itself).unwrap_err(), "E_PATH");
+    }
+
+    #[test]
+    fn protected_paths_are_not_deleted_and_running_guard_blocks_concurrency() {
+        use crate::space_analysis::protection::{ProtectionList, Rule, RuleKind};
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("root");
+        let target = root.join("cache.dat");
+        fs::create_dir_all(&root).unwrap();
+        fs::write(&target, b"keep-me").unwrap();
+
+        let prot = Protection::from_list(&ProtectionList {
+            rules: vec![Rule {
+                kind: RuleKind::Path,
+                value: target.to_string_lossy().into(),
+                note: None,
+                added_at: 0,
+            }],
+        });
+        let paths = ItemPaths {
+            root: root.clone(),
+            paths: vec![target.clone()],
+        };
+        assert_eq!(delete_item_with(&paths, &prot).unwrap_err(), "E_PROTECTED");
+        assert!(target.exists());
+
+        let g = RunningGuard::acquire().unwrap();
+        assert_eq!(RunningGuard::acquire().err().as_deref(), Some("E_BUSY"));
+        drop(g);
+        assert!(RunningGuard::acquire().is_ok());
     }
 }

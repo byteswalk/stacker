@@ -76,7 +76,13 @@ export const chatgpt: AdapterFactory = (fetchJson) => {
 
   async function api(path: string, init: FetchInit = {}): Promise<unknown> {
     const bearer = await auth();
-    return expectOk(await fetchJson(`${ORIGIN}${path}`, { ...init, headers: { ...init.headers, Authorization: `Bearer ${bearer}` } }));
+    let res = await fetchJson(`${ORIGIN}${path}`, { ...init, headers: { ...init.headers, Authorization: `Bearer ${bearer}` } });
+    if (res.status === 401) {
+      token = null;
+      const fresh = await auth();
+      res = await fetchJson(`${ORIGIN}${path}`, { ...init, headers: { ...init.headers, Authorization: `Bearer ${fresh}` } });
+    }
+    return expectOk(res);
   }
 
   return {

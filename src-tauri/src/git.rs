@@ -1969,23 +1969,24 @@ fn command_output_timeout_drained(
             Ok(None) => {
                 terminate_process_tree(pid);
                 let _ = child.wait();
-                let _ = stdout_reader.join();
-                let _ = stderr_reader.join();
+                // Detach: a surviving grandchild may hold the pipes open indefinitely.
+                drop((stdout_reader, stderr_reader));
                 return Err("Git 操作等待超时。".into());
             }
             Err(error) => {
                 terminate_process_tree(pid);
                 let _ = child.wait();
-                let _ = stdout_reader.join();
-                let _ = stderr_reader.join();
+                // Detach: a surviving grandchild may hold the pipes open indefinitely.
+                drop((stdout_reader, stderr_reader));
                 return Err(error.to_string());
             }
         }
     };
+    let grace = Instant::now() + PIPE_GRACE;
     Ok(Output {
         status,
-        stdout: stdout_reader.join().unwrap_or_default(),
-        stderr: stderr_reader.join().unwrap_or_default(),
+        stdout: join_reader_until(stdout_reader, grace),
+        stderr: join_reader_until(stderr_reader, grace),
     })
 }
 
@@ -2965,6 +2966,79 @@ fn run_output(program: &Path, args: &[&str], timeout: Duration) -> Result<Output
     command_output_timeout(cmd, timeout)
 }
 
+fn drain_pipe<R: std::io::Read + Send + 'static>(
+    pipe: Option<R>,
+) -> std::thread::JoinHandle<Vec<u8>> {
+    std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        if let Some(mut reader) = pipe {
+            let _ = reader.read_to_end(&mut buf);
+        }
+        buf
+    })
+}
+
+/// How long to wait for the pipe readers after the child itself has exited.
+const PIPE_GRACE: Duration = Duration::from_secs(2);
+
+/// The reader's output if it finishes by `deadline`; otherwise it is left detached and the
+/// output so far is lost.
+fn join_reader_until(handle: std::thread::JoinHandle<Vec<u8>>, deadline: Instant) -> Vec<u8> {
+    while !handle.is_finished() {
+        if Instant::now() >= deadline {
+            return Vec::new();
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    handle.join().unwrap_or_default()
+}
+
+fn wait_child_output_timeout(
+    mut child: std::process::Child,
+    stdout_handle: std::thread::JoinHandle<Vec<u8>>,
+    stderr_handle: std::thread::JoinHandle<Vec<u8>>,
+    timeout: Duration,
+    timeout_msg: &str,
+) -> Result<Output, String> {
+    let pid = child.id();
+    let start = Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                // The child is gone, but a grandchild it left behind can still hold the pipes;
+                // wait a little for the output, then give up on it instead of hanging.
+                let grace = Instant::now() + PIPE_GRACE;
+                let stdout = join_reader_until(stdout_handle, grace);
+                let stderr = join_reader_until(stderr_handle, grace);
+                return Ok(Output {
+                    status,
+                    stdout,
+                    stderr,
+                });
+            }
+            Ok(None) => {
+                if start.elapsed() >= timeout {
+                    terminate_process_tree(pid);
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    // A grandchild (credential helper) may keep the pipes open, and on macOS
+                    // terminate_process_tree cannot reach it: detach the readers.
+                    drop((stdout_handle, stderr_handle));
+                    return Err(timeout_msg.into());
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            Err(e) => {
+                terminate_process_tree(pid);
+                let _ = child.kill();
+                let _ = child.wait();
+                drop((stdout_handle, stderr_handle));
+                return Err(e.to_string());
+            }
+        }
+    }
+}
+
 fn run_output_with_input(
     program: &Path,
     args: &[&str],
@@ -2976,28 +3050,25 @@ fn run_output_with_input(
     hide_window(&mut cmd);
     let mut child = cmd.spawn().map_err(|e| e.to_string())?;
     let pid = child.id();
+    let stdout_handle = drain_pipe(child.stdout.take());
+    let stderr_handle = drain_pipe(child.stderr.take());
     if let Some(mut stdin) = child.stdin.take() {
         if let Err(error) = stdin.write_all(input.as_bytes()) {
             terminate_process_tree(pid);
+            let _ = child.kill();
             let _ = child.wait();
+            // A grandchild may still hold the pipes: detach the readers, never join here.
+            drop((stdout_handle, stderr_handle));
             return Err(error.to_string());
         }
     }
-    let start = Instant::now();
-    loop {
-        match child.try_wait() {
-            Ok(Some(_)) => return child.wait_with_output().map_err(|e| e.to_string()),
-            Ok(None) => {
-                if start.elapsed() >= timeout {
-                    terminate_process_tree(pid);
-                    let _ = child.wait();
-                    return Err("凭据管理器响应超时。".into());
-                }
-                std::thread::sleep(Duration::from_millis(50));
-            }
-            Err(e) => return Err(e.to_string()),
-        }
-    }
+    wait_child_output_timeout(
+        child,
+        stdout_handle,
+        stderr_handle,
+        timeout,
+        "凭据管理器响应超时。",
+    )
 }
 
 fn hide_window(cmd: &mut Command) {
@@ -3011,22 +3082,15 @@ fn hide_window(cmd: &mut Command) {
 
 fn command_output_timeout(mut command: Command, timeout: Duration) -> Result<Output, String> {
     let mut child = command.spawn().map_err(|e| e.to_string())?;
-    let pid = child.id();
-    let start = Instant::now();
-    loop {
-        match child.try_wait() {
-            Ok(Some(_)) => return child.wait_with_output().map_err(|e| e.to_string()),
-            Ok(None) => {
-                if start.elapsed() >= timeout {
-                    terminate_process_tree(pid);
-                    let _ = child.wait();
-                    return Err("操作等待超时。".into());
-                }
-                std::thread::sleep(Duration::from_millis(50));
-            }
-            Err(e) => return Err(e.to_string()),
-        }
-    }
+    let stdout_handle = drain_pipe(child.stdout.take());
+    let stderr_handle = drain_pipe(child.stderr.take());
+    wait_child_output_timeout(
+        child,
+        stdout_handle,
+        stderr_handle,
+        timeout,
+        "操作等待超时。",
+    )
 }
 
 fn terminate_process_tree(pid: u32) {
@@ -3364,5 +3428,93 @@ mod tests {
         assert!(git_installer_exit_result(42)
             .unwrap_err()
             .contains("退出代码：42"));
+    }
+
+    #[test]
+    fn command_output_timeout_drains_large_stdout_without_deadlock_and_kills_on_timeout() {
+        #[cfg(windows)]
+        {
+            let mut cmd = Command::new("powershell");
+            cmd.args([
+                "-NoProfile",
+                "-Command",
+                "[Console]::Out.Write('A' * 262144)",
+            ]);
+            hide_window(&mut cmd);
+            let out = command_output_timeout(cmd, Duration::from_secs(10)).unwrap();
+            assert!(out.status.success());
+            assert_eq!(out.stdout.len(), 262_144);
+
+            let mut slow = Command::new("powershell");
+            slow.args(["-NoProfile", "-Command", "Start-Sleep -Seconds 10"]);
+            hide_window(&mut slow);
+            let started = Instant::now();
+            let err = command_output_timeout(slow, Duration::from_millis(200)).unwrap_err();
+            assert!(err.contains("超时"), "{err}");
+            assert!(started.elapsed() < Duration::from_secs(3));
+        }
+        #[cfg(not(windows))]
+        {
+            let mut cmd = Command::new("sh");
+            cmd.args(["-c", "head -c 262144 /dev/zero | tr '\\0' 'A'"]);
+            hide_window(&mut cmd);
+            let out = command_output_timeout(cmd, Duration::from_secs(10)).unwrap();
+            assert!(out.status.success());
+            assert_eq!(out.stdout.len(), 262_144);
+
+            let mut slow = Command::new("sh");
+            slow.args(["-c", "sleep 10"]);
+            hide_window(&mut slow);
+            let started = Instant::now();
+            let err = command_output_timeout(slow, Duration::from_millis(200)).unwrap_err();
+            assert!(err.contains("超时"), "{err}");
+            assert!(started.elapsed() < Duration::from_secs(2));
+        }
+    }
+
+    #[test]
+    fn a_grandchild_holding_the_pipes_does_not_hang_the_wait() {
+        // The child exits at once but leaves a grandchild that inherited stdout/stderr.
+        #[cfg(windows)]
+        let mut cmd = {
+            let mut c = Command::new("cmd");
+            c.args([
+                "/C",
+                "start",
+                "/B",
+                "powershell",
+                "-NoProfile",
+                "-Command",
+                "Start-Sleep -Seconds 8",
+            ]);
+            c
+        };
+        #[cfg(not(windows))]
+        let mut cmd = {
+            let mut c = Command::new("sh");
+            c.args(["-c", "sleep 8 & exit 0"]);
+            c
+        };
+        hide_window(&mut cmd);
+        let started = Instant::now();
+        let out = command_output_timeout(cmd, Duration::from_secs(20)).unwrap();
+        assert!(out.status.success());
+        assert!(
+            started.elapsed() < Duration::from_secs(6),
+            "{:?}",
+            started.elapsed()
+        );
+
+        // Timed out while a grandchild (not reachable on macOS) still holds the pipes.
+        #[cfg(not(windows))]
+        {
+            let mut slow = Command::new("sh");
+            slow.args(["-c", "sleep 8 & sleep 8"]);
+            hide_window(&mut slow);
+            let started = Instant::now();
+            let err = command_output_timeout(slow, Duration::from_millis(200)).unwrap_err();
+            assert!(err.contains("超时"), "{err}");
+            assert!(started.elapsed() < Duration::from_secs(3));
+        }
     }
 }
