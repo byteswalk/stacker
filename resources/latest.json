@@ -1,17 +1,28 @@
 {
-    "version":  "0.3.6",
-    "released_at":  "2026-11-26T17:53:18+08:00",
-    "release_url":  "https://github.com/byteswalk/stacker/releases/tag/v0.3.6",
-    "installer_url":  "https://github.com/byteswalk/stacker/releases/download/v0.3.6/Stacker-0.3.6-setup-windows-x64.exe",
-    "installer_sha256":  "54a65e0c41d7397769ac8484a05ae395b798bb063bd5935360afb5096ecd55df",
+    "version":  "0.3.7",
+    "released_at":  "2026-12-06T21:14:22+08:00",
+    "release_url":  "https://github.com/byteswalk/stacker/releases/tag/v0.3.7",
+    "installer_url":  "https://github.com/byteswalk/stacker/releases/download/v0.3.7/Stacker-0.3.7-setup-windows-x64.exe",
+    "installer_sha256":  "af7f9549a658e52e00ac00c65a06daa377a55c792f71375d8b04b53c194dad86",
     "notes":  [
-                  "Session data has a new Leftovers tab: it finds the build output, dependency folders, scratch directories and checkpoints that Claude Code and Codex sessions leave behind, and can slim the screenshots out of old transcripts — the conversation stays, the wasted space goes.",
-                  "Disk cleanup can free space on its own: when a drive drops to a share you set (5% by default), Stacker clears rebuildable build output, package caches and week-old temporary files step by step until the drive has room again. It is on but can be switched off, and every run is kept in a history.",
-                  "The API service and its log are gone, along with the local-model AI option: driving a subscription CLI from another program breaks the vendors\u0027 terms, so Stacker\u0027s AI now uses only an external API with your own key.",
-                  "Agent install and update are steadier: the home page and the install page share one scan, npm 11 runs an agent package\u0027s own install script, an uninstalled program\u0027s leftover entry no longer counts as installed, the Antigravity CLI updates for real, and a download a scanner is still holding is waited for.",
-                  "The Python source speed test says why a source failed and checks both of its paths at once, with an Aliyun fallback for pyenv-win; pyenv\u0027s own files are read instead of running it.",
-                  "Version lists, update checks and downloads all go through Stacker\u0027s own proxy.",
-                  "The vault can switch to another vault file, the Backups page wording is fixed, and the home page\u0027s disk card shows as many disks as it has room for."
+                  "Session data\u0027s Leftovers tab becomes Space: every Claude Code, Codex and Antigravity session shows what it takes up itself, and the build output and dependencies it shares with other sessions appear once per project, naming every session that uses them. Click a card to see what it is linked to; tick cards and clean them in one go.",
+                  "Screenshots in old sessions are shrunk to the size the model is actually sent instead of being dropped: same format, all text kept, and the session still opens and resumes.",
+                  "AI review of the Space page can only hold an item back, with its reason; it never adds anything to the cleanup.",
+                  "Disk cleanup has a protection list: folders, files and projects on it are never removed by any cleanup, manual or automatic. Low-space cleanup shows its progress and can be cancelled.",
+                  "Kiro, OpenCode and Agnes install correctly again, and DeepSeek Harness desktop can be installed.",
+                  "Two security audits are closed: command injection in pyenv and window titles, backup restore that could overwrite any file, unescaped Maven and Gradle settings, a Git call that could hang for ever, and vulnerable dependencies are all fixed."
               ],
-    "installer_signature":  "untrusted comment: Stacker release\nRURFeBheM9RE7iDXJv6BWqgSZO0vhDAG+/AVM0gLFh9OAjKzrDdQnYVY8rlUDqFKYGq3DfzUjUbtb6gNmCOGGshyQw8sgRZlUgQ=\ntrusted comment: Stacker-0.3.6-setup-windows-x64.exe\nmsrusIXq603thbVlTUjWg1QxLN9nhVz3LfLraIUdkjZ/GVhnyk4E/6g2yq3br5wx49rr/Awj68XrDSFP+pvoDg=="
+    "installer_signature":  "untrusted comment: Stacker release\nRURFeBheM9RE7t/MnnsxTu/ll29/2X0Y0JtAXxrtHWgka0SXpkpAAUPzosQtLpzphKsLFb61zQU8TmgwlIZk/NQdGq916qk9Fgg=\ntrusted comment: Stacker-0.3.7-setup-windows-x64.exe\nB5IUtj0jT+dFEmMlNsLZJ8Ok3+gnpolIYBb2xq1IayjOkhi1mhstUNGdFX/dyXaVhsVYI08ijdQ6SMYH5TUGBA==",
+    "macos":  {
+                  "x64":  {
+                              "url":  "https://github.com/byteswalk/stacker/releases/download/v0.3.7/Stacker-0.3.7-update-macos-x64.zip",
+                              "sha256":  "683e6716be84df81703b9f4a537738e04a10d2cc326260300b54a593c6cc5177",
+                              "signature":  "untrusted comment: Stacker release\nRURFeBheM9RE7uvI65qwOWGjSu2mVq2ILd4HadD9kGX0YBNDXroU9YQPTiLkxEoAdwTFXzQnhJSmw1lm9pjQLst8kqhHVpeTPwg=\ntrusted comment: Stacker-0.3.7-update-macos-x64.zip\nIJ90ZizRuS3CnPZSWyfVKANChFWc92CggPcPWUJYj1OtSW48dyXYMSophP9dw1/3Os7SnGcfcJGMAkODCyqHDA=="
+                          },
+                  "arm64":  {
+                                "url":  "https://github.com/byteswalk/stacker/releases/download/v0.3.7/Stacker-0.3.7-update-macos-arm64.zip",
+                                "sha256":  "5ef239259d9df552f7f53d39d58102a4e6f013de78d193d7c0968693b3857b7a",
+                                "signature":  "untrusted comment: Stacker release\nRURFeBheM9RE7qxOhlEErblGqn2dXu7aoyhJf4hAfT2YtVD0Ap8mn69crE+w0J2+OXM1en/1RLPTTkhNBSxREldmlYqz/LLbPwM=\ntrusted comment: Stacker-0.3.7-update-macos-arm64.zip\neEPhp2ISXUkYWmx8gHj1KoFltWXkKOOU/hEYcKC05VdppuWInpJfJ1hnuvDd1G5s3Ade3eVV8Fkto4dcYkelDw=="
+                            }
+              }
 }
