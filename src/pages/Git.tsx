@@ -461,6 +461,24 @@ export default function Git() {
     }
   }
 
+  const [fetchingNoreply, setFetchingNoreply] = useState(false);
+  /** Fills the email field with the platform's no-reply address for the account. */
+  async function fillNoreplyEmail(account: GitAccountProfile) {
+    setFetchingNoreply(true);
+    try {
+      setEditEmail(await invoke<string>("git_account_noreply_email", { platform: account.platform, username: account.username }));
+    } catch (error) {
+      toast("获取匿名邮箱失败：" + error, "err");
+    } finally {
+      setFetchingNoreply(false);
+    }
+  }
+  const noreplyButton = (account: GitAccountProfile) => (account.platform === "github" || account.platform === "gitee") && (
+    <button className="gh sm" type="button" disabled={busy || fetchingNoreply} title="用平台提供的隐私邮箱提交，别人看不到你的真实邮箱" onClick={() => fillNoreplyEmail(account)}>
+      <i className="ti ti-mail-off" /> {fetchingNoreply ? "获取中…" : "匿名邮箱"}
+    </button>
+  );
+
   async function pickDirectory(title: string) {
     const selected = await open({ directory: true, multiple: false, title });
     return typeof selected === "string" ? selected : null;
@@ -851,7 +869,7 @@ export default function Git() {
       {editAccount && (
         <Modal title={`设置 ${editAccount.username} 的提交身份`} icon="ti-id" sub="此身份写入由该账号初始化的仓库，不修改 Git 全局配置。" onClose={() => !busy && setEditAccount(null)} footer={<><button className="gh sm" disabled={busy} onClick={() => setEditAccount(null)}>取消</button><button className="pr sm" disabled={busy || !editName.trim() || !editEmail.trim()} onClick={() => saveIdentity()}><i className="ti ti-check" /> 保存</button></>}>
           <div className="field"><label>提交姓名</label><input className="ip full" autoFocus value={editName} onChange={(event) => setEditName(event.target.value)} /></div>
-          <div className="field"><label>提交邮箱</label><input className="ip full" value={editEmail} placeholder="建议使用平台已验证邮箱" onChange={(event) => setEditEmail(event.target.value)} /></div>
+          <div className="field"><label>提交邮箱</label><div style={{ display: "flex", gap: 8 }}><input className="ip full" value={editEmail} placeholder="建议使用平台已验证邮箱或匿名邮箱" onChange={(event) => setEditEmail(event.target.value)} />{noreplyButton(editAccount)}</div></div>
         </Modal>
       )}
 
@@ -863,7 +881,7 @@ export default function Git() {
             <div className="field"><label>可见性</label><div className="seg"><button className={!privateRepository ? "on" : ""} onClick={() => setPrivateRepository(false)}>公开</button><button className={privateRepository ? "on" : ""} onClick={() => setPrivateRepository(true)}>私有</button></div></div>
             <div className="field git-span-2"><label>仓库描述</label><input className="ip full" value={description} placeholder="可选" onChange={(event) => setDescription(event.target.value)} /></div>
             <div className="field"><label>提交姓名</label><input className="ip full" value={editName} onChange={(event) => setEditName(event.target.value)} /></div>
-            <div className="field"><label>提交邮箱</label><input className="ip full" value={editEmail} onChange={(event) => setEditEmail(event.target.value)} /></div>
+            <div className="field"><label>提交邮箱</label><div style={{ display: "flex", gap: 8 }}><input className="ip full" value={editEmail} onChange={(event) => setEditEmail(event.target.value)} />{noreplyButton(initAccount)}</div></div>
             <label className="ck" title={!supportsRemoteRepositoryCreation(initAccount) ? remoteRepositoryCreationHint(initAccount) : undefined}><input type="checkbox" disabled={!supportsRemoteRepositoryCreation(initAccount)} checked={createRemote} onChange={(event) => setCreateRemote(event.target.checked)} /> 同时创建远程仓库</label>
             <label className="ck"><input type="checkbox" checked={createReadme} onChange={(event) => setCreateReadme(event.target.checked)} /> 创建 README、初始提交并推送</label>
             {!createRemote && <div className="field git-span-2"><label>已有远程仓库地址</label><input className="ip full" value={remoteUrl} placeholder={`可选：${initAccount.base_url || (initAccount.platform === "github" ? "https://github.com" : "https://gitee.com")}/${initAccount.username}/repository.git`} onChange={(event) => setRemoteUrl(event.target.value)} /></div>}

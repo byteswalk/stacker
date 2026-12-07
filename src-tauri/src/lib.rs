@@ -393,6 +393,7 @@ pub fn run() {
             git::git_account_profiles,
             git::git_account_save_identity,
             git::git_account_set_global,
+            git::git_account_noreply_email,
             git::git_account_ai_context,
             git::git_account_open_shell,
             git::git_init_repository,

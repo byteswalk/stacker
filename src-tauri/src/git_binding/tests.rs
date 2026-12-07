@@ -97,11 +97,15 @@ pub(crate) fn github(repo: &Path, account: &str, identity: bool) -> GitBinding {
 #[test]
 fn the_root_is_found_from_a_subfolder_and_a_plain_folder_is_refused() {
     let sandbox = Sandbox::new();
-    let repo = sandbox.repo("中文 项目");
+    // A folder name with Chinese and a space, spelled with escapes.
+    let repo = sandbox.repo("\u{4e2d}\u{6587} \u{9879}\u{76ee}");
     let sub = repo.join("src");
     std::fs::create_dir_all(&sub).unwrap();
     let root = repo::repo_root(&sandbox.git(), &sub).unwrap();
-    assert!(root.ends_with("/中文 项目"), "{root}");
+    assert!(
+        root.ends_with("/\u{4e2d}\u{6587} \u{9879}\u{76ee}"),
+        "{root}"
+    );
     assert!(!root.contains('\\'));
     let plain = tempfile::tempdir().unwrap();
     assert_eq!(

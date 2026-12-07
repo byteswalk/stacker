@@ -133,6 +133,8 @@ struct GitHubTokenAccountsFile {
 #[derive(Deserialize)]
 pub(crate) struct PlatformUser {
     pub(crate) login: String,
+    #[serde(default)]
+    id: Option<u64>,
     name: Option<String>,
     email: Option<String>,
     #[serde(default)]
@@ -326,6 +328,7 @@ pub async fn git_account_save_custom_token(
                 "通用 Git 服务".to_string(),
                 PlatformUser {
                     login: requested_username.clone(),
+                    id: None,
                     name: None,
                     email: None,
                     expires_at: None,
@@ -521,6 +524,70 @@ pub async fn git_account_set_global(platform: String, username: String) -> Resul
     })
     .await
     .map_err(|e| e.to_string())?
+}
+
+/// The platform's no-reply address for the account, so commits do not show a real email.
+/// GitHub's is built from the account id in the documented `id+login` form; Gitee's is
+/// read from the account's own email list, since Gitee does not document its form.
+#[tauri::command]
+pub async fn git_account_noreply_email(
+    platform: String,
+    username: String,
+) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let profile = resolve_account_profile(&platform, &username)?;
+        let git = ensure_git()?;
+        let token = account_credential(&git, &profile)?;
+        match profile.platform.as_str() {
+            "github" => {
+                let user = verify_platform_token("github", &token)?;
+                let id = user.id.ok_or("GitHub 没有返回账号编号。")?;
+                Ok(github_noreply_email(id, &user.login))
+            }
+            "gitee" => {
+                let agent = crate::agents::net::http()
+                    .timeout_connect(Duration::from_secs(30))
+                    .timeout_read(Duration::from_secs(30))
+                    .build();
+                let body = agent
+                    .get("https://gitee.com/api/v5/emails")
+                    .set("Authorization", &format!("token {token}"))
+                    .set("Accept", "application/json")
+                    .set("User-Agent", "Stacker")
+                    .call()
+                    .map_err(|error| format!("读取 Gitee 邮箱失败：{error}"))?
+                    .into_string()
+                    .map_err(|error| format!("读取 Gitee 邮箱失败：{error}"))?;
+                noreply_in_email_list(&body).ok_or_else(|| {
+                    "这个 Gitee 账号没有隐私邮箱。请在 Gitee「设置 → 邮箱管理」里开启隐藏邮箱后再试。".into()
+                })
+            }
+            _ => Err("这个服务没有 Stacker 能识别的匿名邮箱，请手动填写。".into()),
+        }
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+fn github_noreply_email(id: u64, login: &str) -> String {
+    format!("{id}+{login}@users.noreply.github.com")
+}
+
+/// The first address in a platform's email list that is a no-reply address.
+fn noreply_in_email_list(body: &str) -> Option<String> {
+    fn walk(value: &serde_json::Value) -> Option<String> {
+        match value {
+            serde_json::Value::String(text)
+                if text.contains('@') && text.to_ascii_lowercase().contains("noreply") =>
+            {
+                Some(text.clone())
+            }
+            serde_json::Value::Array(items) => items.iter().find_map(walk),
+            serde_json::Value::Object(map) => map.values().find_map(walk),
+            _ => None,
+        }
+    }
+    walk(&serde_json::from_str(body).ok()?)
 }
 
 #[tauri::command]
@@ -1850,6 +1917,7 @@ fn parse_custom_platform_user(
         .map(str::to_string);
     Ok(PlatformUser {
         login,
+        id: None,
         name,
         email,
         expires_at: None,
@@ -3171,6 +3239,22 @@ pub(crate) fn output_text(out: &Output) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn no_reply_addresses_are_built_or_found() {
+        assert_eq!(
+            github_noreply_email(123456, "byteswalk"),
+            "123456+byteswalk@users.noreply.github.com"
+        );
+        let gitee = r#"[{"email":"me@163.com","state":"confirmed","scope":["primary"]},
+                        {"email":"7788+me@user.noreply.gitee.com","state":"confirmed","scope":["committed"]}]"#;
+        assert_eq!(
+            noreply_in_email_list(gitee).as_deref(),
+            Some("7788+me@user.noreply.gitee.com")
+        );
+        assert_eq!(noreply_in_email_list(r#"[{"email":"me@163.com"}]"#), None);
+        assert_eq!(noreply_in_email_list("not json"), None);
+    }
 
     #[test]
     fn programs_holding_git_are_read_with_who_started_them() {
