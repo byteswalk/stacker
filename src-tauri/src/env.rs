@@ -1283,7 +1283,7 @@ pub(crate) fn env_state_blocking() -> Vec<SdkGroup> {
 
 #[tauri::command]
 pub fn env_register_install(kind: String, path: String) -> Result<(), String> {
-    if !matches!(kind.as_str(), "java" | "go" | "maven" | "gradle") {
+    if runtime_folder(&kind).is_none() {
         return Err("该生态不使用手动安装目录登记。".into());
     }
     let path = PathBuf::from(path.trim());
@@ -1322,7 +1322,7 @@ pub fn env_register_install(kind: String, path: String) -> Result<(), String> {
 #[tauri::command]
 pub async fn env_remove_managed(kind: String, path: String) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || {
-        if !matches!(kind.as_str(), "java" | "go" | "maven" | "gradle") {
+        if runtime_folder(&kind).is_none() {
             return Err("该生态不支持通过此操作删除。".into());
         }
         let target = PathBuf::from(path.trim());
@@ -1467,6 +1467,19 @@ pub fn env_system_info() -> std::collections::HashMap<String, bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_php_install_can_be_registered() {
+        // A relative path stops right after the kind check, so nothing is written.
+        assert_eq!(
+            env_register_install("php".into(), "php-8".into()).unwrap_err(),
+            "安装目录必须是绝对路径。"
+        );
+        assert_eq!(
+            env_register_install("python".into(), "py".into()).unwrap_err(),
+            "该生态不使用手动安装目录登记。"
+        );
+    }
 
     #[test]
     fn switching_go_keeps_the_gopath_bin_on_path() {
