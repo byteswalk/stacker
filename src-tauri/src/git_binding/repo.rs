@@ -214,6 +214,14 @@ pub fn write(git: &GitCmd, repo: &Path, b: &GitBinding) -> Result<(), String> {
     Ok(())
 }
 
+/// True when the repository's own config already names a commit author.
+pub fn has_local_identity(git: &GitCmd, repo: &Path) -> bool {
+    ["user.name", "user.email"].iter().any(|key| {
+        git.get(repo, &["config", "--local", "--get", key])
+            .is_some()
+    })
+}
+
 pub fn write_identity(git: &GitCmd, repo: &Path, identity: &Identity) -> Result<(), String> {
     git.run(
         repo,

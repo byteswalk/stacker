@@ -568,3 +568,39 @@ fn a_plain_folder_is_refused_without_writing_anything() {
     assert_eq!(err, "这个文件夹不是 Git 仓库。");
     assert!(!sandbox.store().exists());
 }
+
+#[test]
+fn an_identity_the_user_set_in_the_repository_is_kept() {
+    let sandbox = Sandbox::new();
+    let git = sandbox.git();
+    let repo = sandbox.repo("r");
+    sandbox.local(
+        &repo,
+        &["config", "user.email", "me@users.noreply.github.com"],
+    );
+    let binding = ops::add(
+        &git,
+        &sandbox.store(),
+        &repo,
+        &profile("gitee", "shaxiong", true),
+    )
+    .unwrap();
+    assert!(binding.identity.is_none());
+    assert_eq!(
+        sandbox
+            .local(&repo, &["config", "--local", "user.email"])
+            .trim(),
+        "me@users.noreply.github.com"
+    );
+    assert_eq!(
+        sandbox.local(&repo, &["config", "--local", "user.name"]),
+        ""
+    );
+    ops::remove(&git, &sandbox.store(), &binding.id).unwrap();
+    assert_eq!(
+        sandbox
+            .local(&repo, &["config", "--local", "user.email"])
+            .trim(),
+        "me@users.noreply.github.com"
+    );
+}

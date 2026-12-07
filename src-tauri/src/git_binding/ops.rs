@@ -61,10 +61,12 @@ pub fn add(
     if let Some(old) = &replaced {
         repo::remove(git, repo_path, old)?;
     }
-    let takes_identity = replaced.as_ref().is_some_and(|old| old.identity.is_some())
-        || !all
-            .iter()
-            .any(|b| store::same_repo(&b.repo, &repo) && b.identity.is_some());
+    // A commit identity the user set in the repository themselves stays theirs.
+    let takes_identity = !repo::has_local_identity(git, repo_path)
+        && (replaced.as_ref().is_some_and(|old| old.identity.is_some())
+            || !all
+                .iter()
+                .any(|b| store::same_repo(&b.repo, &repo) && b.identity.is_some()));
 
     let binding = GitBinding {
         id: store::new_id(),
