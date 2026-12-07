@@ -92,7 +92,7 @@ export default function PHP() {
         cmd="php"
         envvar=""
         download={{
-          title: "安装 PHP",
+          title: "下载 PHP",
           subdir: "php",
           folderName: (version) => `php-${version}-nts-x64`,
           sources: PHP_SOURCES,

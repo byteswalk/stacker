@@ -252,13 +252,10 @@ fn arch_of(home: &Path) -> String {
 }
 
 // ── 当前默认（来自环境变量 / PATH）──
-fn path_dirs() -> Vec<PathBuf> {
-    std::env::var_os("PATH")
-        .map(|p| std::env::split_paths(&p).collect())
-        .unwrap_or_default()
-}
+// The PATH in the registry, not the one Stacker started with: a version set as default a
+// moment ago must count as current, or removing it would leave its PATH entry behind.
 fn first_real(exe: &str, skip_substr: &str) -> Option<String> {
-    for dir in path_dirs() {
+    for dir in fresh_path_dirs() {
         if dir.join(exe).is_file() {
             let low = dir.to_string_lossy().to_lowercase();
             if skip_substr.is_empty() || !low.contains(skip_substr) {
