@@ -50,7 +50,7 @@ export function Bindings({ refreshKey, busy }: { refreshKey: number; busy: boole
 
   return <>
     <div className="grouphd" style={{ marginTop: 18 }}>
-      <span className="gt"><i className="ti ti-link" /> 仓库绑定 <span className="cnt">{groups.length} 个仓库</span></span>
+      <span className="gt"><i className="ti ti-link" /> 仓库绑定 <span className="cnt">{list === null ? "读取中…" : `${groups.length} 个仓库`}</span></span>
     </div>
     <div className="seclead">绑定写在仓库自己的 .git/config 里：在这个仓库里，任何终端和智能体推送都用绑定的账号，不需要 gh auth switch。</div>
     {list === null ? null : groups.length === 0 ? (

@@ -141,6 +141,10 @@ button{ font-family:inherit; }
 .a .s.mono{ font-family:var(--font-mono); color:#9fb0c4; }
 .a .s.dim{ color:var(--mut); }
 .a .s.wrap{ white-space:normal; line-height:1.55; }
+.a .s.binding-check{ white-space:normal; line-height:1.55; }
+.a .s.binding-check.g{ color:#6bcf86; }
+.a .s.binding-check.w{ color:#e4b450; }
+.a .s.binding-check.r{ color:#e2625b; }
 
 /* 徽标 */
 .a .bd{ font-size:11px; padding:1px 8px; border-radius:7px; flex-shrink:0; }
