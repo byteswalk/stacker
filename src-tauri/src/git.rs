@@ -131,18 +131,18 @@ struct GitHubTokenAccountsFile {
 }
 
 #[derive(Deserialize)]
-struct PlatformUser {
-    login: String,
+pub(crate) struct PlatformUser {
+    pub(crate) login: String,
     name: Option<String>,
     email: Option<String>,
     #[serde(default)]
     expires_at: Option<String>,
 }
 
-struct CustomServiceVerification {
+pub(crate) struct CustomServiceVerification {
     provider: String,
     service_name: String,
-    user: PlatformUser,
+    pub(crate) user: PlatformUser,
 }
 
 #[derive(Serialize)]
@@ -894,7 +894,7 @@ fn account_credential_exists_raw(git: &Path, protocol: &str, host: &str, usernam
         .is_some_and(|password| !password.is_empty())
 }
 
-fn resolve_account_profile(platform: &str, username: &str) -> Result<GitAccountProfile, String> {
+pub(crate) fn resolve_account_profile(platform: &str, username: &str) -> Result<GitAccountProfile, String> {
     let platform = normalize_platform(platform)?;
     let username = normalize_account_username(&platform, username)?;
     let profile = account_profiles()?
@@ -907,6 +907,14 @@ fn resolve_account_profile(platform: &str, username: &str) -> Result<GitAccountP
         return Err("该账号的本机凭据已失效，请重新添加访问令牌。".into());
     }
     Ok(profile)
+}
+
+/// The account's saved details, whether or not its token is still in the credential store.
+pub(crate) fn saved_profile(platform: &str, username: &str) -> Option<GitAccountProfile> {
+    let platform = normalize_platform(platform).ok()?;
+    load_account_profiles().into_iter().find(|profile| {
+        profile.platform == platform && profile.username.eq_ignore_ascii_case(username)
+    })
 }
 
 fn ensure_account_exists(platform: &str, username: &str) -> Result<(), String> {
@@ -968,7 +976,7 @@ fn profile_label(profile: &GitAccountProfile) -> String {
         .unwrap_or_else(|| platform_label(&profile.platform))
 }
 
-fn profile_base_url(profile: &GitAccountProfile) -> String {
+pub(crate) fn profile_base_url(profile: &GitAccountProfile) -> String {
     profile
         .base_url
         .as_deref()
@@ -977,7 +985,7 @@ fn profile_base_url(profile: &GitAccountProfile) -> String {
         .unwrap_or_else(|| format!("https://{}", platform_host(&profile.platform)))
 }
 
-fn profile_host(profile: &GitAccountProfile) -> String {
+pub(crate) fn profile_host(profile: &GitAccountProfile) -> String {
     profile
         .base_url
         .as_deref()
@@ -985,7 +993,7 @@ fn profile_host(profile: &GitAccountProfile) -> String {
         .unwrap_or_else(|| platform_host(&profile.platform))
 }
 
-fn profile_protocol(profile: &GitAccountProfile) -> &'static str {
+pub(crate) fn profile_protocol(profile: &GitAccountProfile) -> &'static str {
     if profile
         .base_url
         .as_deref()
@@ -1682,7 +1690,7 @@ fn classify_custom_service_page(body: &str) -> Option<&'static str> {
     None
 }
 
-fn verify_custom_service_token(
+pub(crate) fn verify_custom_service_token(
     base_url: &str,
     requested_username: &str,
     token: &str,
@@ -1837,7 +1845,7 @@ fn parse_custom_platform_user(
     })
 }
 
-fn verify_platform_token(platform: &str, token: &str) -> Result<PlatformUser, String> {
+pub(crate) fn verify_platform_token(platform: &str, token: &str) -> Result<PlatformUser, String> {
     let endpoint = if platform == "github" {
         "https://api.github.com/user"
     } else {
@@ -2891,7 +2899,7 @@ fn run_git_installer(_: &tauri::Window, _: &Path, _: bool, _: &Path) -> Result<(
     Err("Git for Windows 仅支持 Windows".into())
 }
 
-fn ensure_git() -> Result<PathBuf, String> {
+pub(crate) fn ensure_git() -> Result<PathBuf, String> {
     crate::env::resolve_fresh("git.exe").ok_or(if cfg!(windows) {
         "未检测到 Git，请先安装 Git for Windows。".into()
     } else {
@@ -3046,7 +3054,18 @@ fn run_output_with_input(
     timeout: Duration,
 ) -> Result<Output, String> {
     let mut cmd = Command::new(program);
-    cmd.args(args).stdin(Stdio::piped());
+    cmd.args(args);
+    command_output_with_input(cmd, input, timeout)
+}
+
+/// Runs a prepared command, writing `input` to its stdin. The caller sets the program,
+/// arguments, working folder and environment; pipes and the hidden window are set here.
+pub(crate) fn command_output_with_input(
+    mut cmd: Command,
+    input: &str,
+    timeout: Duration,
+) -> Result<Output, String> {
+    cmd.stdin(Stdio::piped());
     hide_window(&mut cmd);
     let mut child = cmd.spawn().map_err(|e| e.to_string())?;
     let pid = child.id();
@@ -3071,7 +3090,7 @@ fn run_output_with_input(
     )
 }
 
-fn hide_window(cmd: &mut Command) {
+pub(crate) fn hide_window(cmd: &mut Command) {
     cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
     #[cfg(windows)]
     {
@@ -3080,7 +3099,7 @@ fn hide_window(cmd: &mut Command) {
     }
 }
 
-fn command_output_timeout(mut command: Command, timeout: Duration) -> Result<Output, String> {
+pub(crate) fn command_output_timeout(mut command: Command, timeout: Duration) -> Result<Output, String> {
     let mut child = command.spawn().map_err(|e| e.to_string())?;
     let stdout_handle = drain_pipe(child.stdout.take());
     let stderr_handle = drain_pipe(child.stderr.take());
@@ -3107,7 +3126,7 @@ fn terminate_process_tree(pid: u32) {
     }
 }
 
-fn command_error(prefix: &str, out: &Output) -> String {
+pub(crate) fn command_error(prefix: &str, out: &Output) -> String {
     let detail = output_text(out);
     if detail.is_empty() {
         prefix.to_string()
@@ -3116,7 +3135,7 @@ fn command_error(prefix: &str, out: &Output) -> String {
     }
 }
 
-fn decode_command_bytes(bytes: &[u8]) -> String {
+pub(crate) fn decode_command_bytes(bytes: &[u8]) -> String {
     match std::str::from_utf8(bytes) {
         Ok(text) => text.to_string(),
         Err(_) => {
@@ -3126,7 +3145,7 @@ fn decode_command_bytes(bytes: &[u8]) -> String {
     }
 }
 
-fn output_text(out: &Output) -> String {
+pub(crate) fn output_text(out: &Output) -> String {
     let bytes = if out.stdout.is_empty() {
         &out.stderr
     } else {
