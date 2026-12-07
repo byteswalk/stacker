@@ -3,3 +3,5 @@
 
 pub(crate) mod repo;
 pub(crate) mod store;
+#[cfg(test)]
+pub(crate) mod tests;
