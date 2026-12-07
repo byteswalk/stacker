@@ -11,7 +11,7 @@ vi.mock("../../invoke", () => ({ invoke: vi.fn(), reportFrontendWarning: vi.fn()
 
 let host: HTMLDivElement;
 let root: Root;
-const writeText = vi.fn(async (_text: string) => undefined);
+const writeText = vi.fn<(text: string) => Promise<void>>(async () => undefined);
 
 const bound: BindingView = {
   id: "b1", repo: "D:/Projects/rust/envswitch", protocol: "https", host: "github.com", platform: "github", account: "byteswalk",
