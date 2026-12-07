@@ -1,6 +1,6 @@
-# Git 账号绑定到仓库和目录 · 设计
+# Git 账号绑定到仓库 · 设计
 
-日期：2026-12-06
+日期：2026-12-06（2026-12-07 修订：去掉目录绑定，只做仓库绑定）
 
 ## 背景
 
@@ -16,20 +16,21 @@
 
 ## 目标
 
-- 账号可以绑定到一个仓库，或一个目录（目录下所有仓库）。在绑定范围内，任何终端、任何智能体执行 git 提交、推送、拉取，都用绑定的账号和提交身份，不再依赖全局账号，也不需要 `gh auth switch`。
+- 账号可以绑定到一个仓库。绑定写在仓库自己的 `.git/config` 里，在这个仓库内，任何终端、任何智能体执行 git 提交、推送、拉取，都用绑定的账号和提交身份，不再依赖全局账号，也不需要 `gh auth switch`。
 - 能看出每个仓库的每个远程会用哪个账号，并能一键检查。
 - 智能体要用 `gh`（建 Release、PR）时，有一段可以照抄的、不切换账号的写法。
 
 ## 不做
 
 - 不做 SSH。
+- 不做目录绑定（includeIf）：规则分散在全局配置里，嵌套、覆盖关系难看清。每个仓库自己的 `.git/config` 最直观、最灵活。
 - 不改现有的令牌存储方式：令牌仍只放在 GCM（Windows）或钥匙串（Mac），Stacker 自己的文件里没有令牌。
-- 不改用户全局 `.gitconfig` 里已有的凭据助手设置，包括 gh 那一行；只追加目录规则。
-- 不替 gh 做按目录切换。gh 不读 git 配置，这件事交给第 5 节的说明。
+- 不碰用户全局 `.gitconfig`，包括 gh 那一行。
+- 不替 gh 做按仓库切换。gh 不读 git 配置，这件事交给第 5 节的说明。
 
 ## 1. 写什么配置
 
-一次绑定 = 一个账号 + 一个范围（仓库或目录）。对账号所在的主机（如 `https://github.com`、`https://gitee.com`、自建服务的地址）写入：
+一次绑定 = 一个账号 + 一个仓库。对账号所在的主机（如 `https://github.com`、`https://gitee.com`、自建服务的地址），用 `git config --local` 写进仓库的 `.git/config`：
 
 ```ini
 [credential "https://github.com"]
@@ -41,39 +42,22 @@
 	email = byteswalk@users.noreply.github.com
 ```
 
-- `helper =` 这一空行会清空前面所有配置文件里为这个主机设的凭据助手，包括全局的 gh，之后只剩 GCM。
-- 范围外的仓库不受影响。2026-12-06 已用临时目录验证：目录内只剩 GCM，目录外仍是 gh。
-- 提交身份（user.name、user.email）取自账号的身份设置。账号没有设身份时，只写凭据部分，并在界面提示「提交身份未设置」。
-
-### 绑定仓库
-
-上面几项直接写进仓库的 `.git/config`（`git config --local`）。仓库级配置最后读取，所以优先于任何目录规则。
-
-### 绑定目录
-
-- 规则内容写进 Stacker 自己的文件：`%APPDATA%\stacker\git-rules\<id>.gitconfig`，Mac 上是 `~/Library/Application Support/stacker/git-rules/`。
-- 在全局 `.gitconfig` 末尾追加一条：
-
-  ```ini
-  [includeIf "gitdir/i:D:/Projects/rust/"]
-  	path = C:/Users/<用户>/AppData/Roaming/stacker/git-rules/<id>.gitconfig
-  ```
-
-  - 路径统一用正斜杠，并以 `/` 结尾，表示「这个目录及其下所有仓库」。
-  - 两个平台都用 `gitdir/i`（不区分大小写）：Windows 和 macOS 默认的文件系统都不区分大小写。
-- 修改全局 `.gitconfig` 前先用 `backup.rs` 备份，和现有改全局配置的做法一致。
-- 目录规则可以嵌套：内层目录的规则写在外层之后才会生效，所以 Stacker 按目录从浅到深的顺序排列这些 includeIf。
+- `helper =` 这一空行会清空前面所有配置文件（系统、全局）里为这个主机设的凭据助手，包括全局的 gh，之后只剩 GCM。仓库配置最后读取，所以全局配置之后怎么改都盖不过它。
+- 只影响这个仓库。`.git/config` 不会被提交，换机器、重新 clone 需要重新绑定。
+- 一个仓库可以绑多个账号，只要主机不同（如 origin 推 GitHub 用 byteswalk，gitee 推 Gitee 用 shaxiong）。同一主机只能绑一个账号，再绑会替换并提示。
+- 提交身份（user.name、user.email）取自账号的身份设置。一个仓库只有一个提交身份：绑多个账号时，用第一个绑定（或用户在界面指定）的账号的身份。账号没有设身份时，只写凭据部分，并在界面提示「提交身份未设置」。
+- 在 git worktree 里绑定时，写入的是主仓库共享的配置，所有工作树一起生效；界面按主仓库显示。
 
 ## 2. 记录
 
-- `%APPDATA%\stacker\git-bindings.json` 记录每条绑定：`{ id, scope: "repo" | "dir", path, platform, account, created_at }`。
-- 这只是 Stacker 的索引。真正生效的是 git 配置本身，用户手动改了配置时以 git 为准，见第 3 节的检查。
+- `%APPDATA%\stacker\git-bindings.json`（Mac 上是 `~/Library/Application Support/stacker/`）记录每条绑定：`{ id, repo, host, platform, account, identity, created_at }`。`identity` 表示这条绑定是否负责写提交身份。
+- 这只是 Stacker 的索引，方便列出。真正生效的是仓库配置本身：用户手动改了配置、或仓库被删、被移动时以 git 为准，见第 3 节的检查。
 
 ## 3. 显示和检查
 
-在 Git 页加一个「绑定」区块，按仓库或目录列出每条绑定。展开后，对仓库里的每个远程显示「推送到 origin（github.com）→ byteswalk」：
-- 读取方式：在仓库目录执行 `git config --get-urlmatch credential.username <远程地址>`，加上凭据助手列表。
-- 结果反映 git 的实际情况，包括用户手动改过的配置。
+在 Git 页加一个「仓库绑定」区块，按仓库列出绑定。展开后，对仓库里的每个远程显示「推送到 origin（github.com）→ byteswalk」：
+- 读取方式：在仓库目录执行 `git config --get-urlmatch credential.username <远程地址>`，以及 `git config --get-all --show-origin credential.<主机>.helper`。
+- 结果反映 git 的实际情况，包括用户手动改过的配置；没绑定的远程显示「未绑定，走全局（gh 当前账号）」。
 
 「检查」按钮对每个远程：
 
@@ -84,19 +68,19 @@
 检查结果：
 
 - 通过：显示账号和「可推送」。
-- 凭据助手被覆盖：比如之后又执行了 `gh auth setup-git`，在 includeIf 之后追加了 gh。此时显示「这条规则被后面的配置覆盖」，并给出「重新应用」按钮，把 includeIf 移到全局配置末尾。
+- 配置被改动：仓库里的凭据助手或用户名已不是 Stacker 写的值。显示实际值，给出「重新应用」按钮。
+- 仓库不存在或已移动：提示，并提供「移除这条记录」。
 - GCM 里没有这个账号的令牌：提示去 Stacker 里给该账号保存令牌。
 - 令牌属于别的账号、无推送权限、令牌过期：各自说清原因。
 
 ## 4. 解绑和账号删除
 
-- 解绑仓库：从 `.git/config` 删除第 1 节写入的那几项（`--unset-all`，只删 Stacker 写的那些键），其他配置不动。
-- 解绑目录：删除全局 `.gitconfig` 里对应的 includeIf，以及规则文件。
+- 解绑：从 `.git/config` 删除第 1 节写入的那几项（只删 Stacker 写的那些键，且值与记录一致时才删），其他配置不动。删完后 `[credential "…"]` 段为空时一并删掉空段。
 - 删除账号时，如果它还有绑定，先列出这些绑定并一并解绑。
 
 ## 5. 给智能体的说明
 
-绑定的仓库或目录可以「复制提交推送说明」，生成一段文字给智能体，例如：
+绑定的仓库可以「复制提交推送说明」，生成一段文字给智能体，例如：
 
 ```text
 本仓库的 Git 账号已由 Stacker 绑定，直接 git push 即可，不要执行 gh auth switch。
@@ -111,40 +95,36 @@
 
 ## 6. 界面
 
-- 账号行增加「绑定到仓库或目录…」。选择文件夹后：
-  - 有 `.git` 的按仓库绑定；
-  - 没有 `.git` 的按目录绑定；
-  - 有 `.git` 的文件夹也可以手动改成按目录绑定，用于一个仓库下还有子仓库的情况。
-- 新增「绑定」区块，在 Git 页账号列表下方：列出绑定，每条有展开（远程与账号）、检查、复制说明、解绑。
-- 「设为全局」保留。对 GitHub 账号，旁边说明「GitHub 的全局凭据由 gh 管理，此按钮只设置提交身份；推送账号请用绑定」。不改它的行为，避免动到用户的全局 gh 配置。
+- 账号行增加「绑定到仓库…」。选择文件夹后检查它是不是 git 仓库（`git rev-parse --git-common-dir`），不是就提示，不写任何东西。
+- 新增「仓库绑定」区块，在 Git 页账号列表下方：列出绑定，每条有展开（远程与账号）、检查、复制说明、解绑。
+- 「设为全局」保留。对 GitHub 账号，旁边说明「GitHub 的全局凭据由 gh 管理，此按钮只设置提交身份；推送账号请用仓库绑定」。不改它的行为，避免动到用户的全局 gh 配置。
 
 ## 7. 代码结构
 
 - 新文件 `src-tauri/src/git_binding.rs`。`git.rs` 已有 3500 多行，不再往里加。
   - 纯函数（便于测试）：
     - 生成仓库配置要写的键值；
-    - 生成目录规则文件内容；
-    - 规范化 includeIf 的路径（正斜杠、结尾 `/`、Windows 加 `/i`）；
-    - includeIf 按目录深度排序。
+    - 从远程地址解析主机和 owner/repo；
+    - 判断仓库现有配置是否与记录一致。
   - 命令：
     - `git_binding_list`
-    - `git_binding_add(scope, path, platform, account)`
+    - `git_binding_add(repo, platform, account)`
     - `git_binding_remove(id)`
     - `git_binding_check(id)`（返回每个远程的账号和检查结果）
-    - `git_binding_agent_note(id)`
+    - `git_binding_agent_note(repo)`
   - 复用 `git.rs` 已有的 `resolve_account_profile`、`credential_args`、`verify_platform_token`、`verify_custom_service_token`，需要的改成 `pub(crate)`。
 - 前端：新组件 `src/features/git/Bindings.tsx`，以及 `Git.tsx` 里的绑定入口。Git.tsx 目前没有测试，新组件单独写测试。
 
 ## 8. 测试
 
-- **Rust 单元测试：** 覆盖上面的纯函数，包括路径带空格、中文、盘符大小写、末尾斜杠、嵌套目录排序。
-- **Rust 集成测试：** 用 `GIT_CONFIG_GLOBAL` 指向临时文件，避免碰用户的真实全局配置。在临时目录建仓库后：
-  - 绑定目录：`git config --get-urlmatch credential.username` 返回绑定账号，凭据助手只剩 manager；目录外不受影响。
-  - 绑定仓库：仓库配置优先于目录规则。
+- **Rust 单元测试：** 覆盖上面的纯函数，包括路径带空格、中文，HTTPS 远程带用户名、带端口、自建服务地址。
+- **Rust 集成测试：** 用 `GIT_CONFIG_GLOBAL` 指向一个含 gh 助手的临时文件，避免碰用户的真实全局配置。在临时目录建仓库后：
+  - 绑定：`git config --get-urlmatch credential.username` 返回绑定账号，凭据助手只剩 manager；另一个未绑定的仓库仍是 gh。
+  - 同一仓库绑两个主机，各自生效；同主机再绑会替换。
   - 解绑：只删 Stacker 写的键，用户自己的配置原样保留。
-  - 全局配置里 includeIf 之后又追加了 gh 助手：检查能识别为「被覆盖」。
+  - 用户手动改了用户名：检查识别为「配置被改动」。
 - **前端测试：** 绑定区块的显示、检查结果的各种状态、复制说明。
 - **真机验证：**
-  - 本机把 envswitch 仓库所在目录绑定到 byteswalk，gh 活动账号保持 nexatunnel，真实推送一次到 GitHub 和 Gitee。
+  - 本机把 envswitch 仓库的 GitHub 绑到 byteswalk、Gitee 绑到 shaxiong，gh 活动账号保持 nexatunnel，真实推送一次到两边。
   - VM 上用一个测试账号走一遍绑定、检查、解绑。
   - Mac 上跑 Rust 测试，确认 osxkeychain 的写法。
