@@ -20,6 +20,7 @@ mod dpapi;
 mod env;
 mod fnm;
 mod git;
+mod git_binding;
 mod gradle;
 mod installer;
 mod jdk;
