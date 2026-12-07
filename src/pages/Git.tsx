@@ -9,6 +9,8 @@ import { translateText } from "../i18n";
 import { useNotifications } from "../notifications";
 import { AiAskModal, askAi } from "../features/ai/AiAsk";
 import { IS_MAC } from "../platform";
+import { Bindings } from "../features/git/Bindings";
+import { addBinding, listBindings } from "../features/git/api";
 
 type Shells = { powershell: boolean; gitbash: boolean; cmd: boolean };
 type GitStatus = {
@@ -126,6 +128,8 @@ export default function Git() {
   const [status, setStatus] = useState<GitStatus | null>(null);
   const [github, setGithub] = useState<GitHubAccountsState>(EMPTY_GITHUB);
   const [accounts, setAccounts] = useState<GitAccountProfile[]>([]);
+  const [bindingsKey, setBindingsKey] = useState(0);
+  const [removeBindings, setRemoveBindings] = useState<string[]>([]);
   const [shells, setShells] = useState<Shells>({ powershell: true, gitbash: false, cmd: true });
   const [accountToken, setAccountToken] = useState("");
   const [addProvider, setAddProvider] = useState<"github" | "gitee" | "custom" | null>(null);
@@ -415,6 +419,7 @@ export default function Git() {
     try {
       await invoke("git_account_remove_token", { platform: removeAccount.platform, username: removeAccount.username });
       setRemoveAccount(null);
+      setBindingsKey((key) => key + 1);
       await loadAccounts();
       toast(`${accountPlatformName(removeAccount)} 账号已从本机移除`, "ok");
     } catch (error) {
@@ -485,6 +490,28 @@ export default function Git() {
     } catch (error) {
       failed("设置全局默认 Git 账号", error);
     }
+  }
+
+  async function bindAccountToRepo(account: GitAccountProfile) {
+    const picked = await open({ directory: true, title: `选择要绑定到 ${account.username} 的仓库文件夹` });
+    if (typeof picked !== "string") return;
+    try {
+      await runBusy({ title: "绑定仓库" }, async () => {
+        await addBinding(picked, account.platform, account.username);
+      });
+      setBindingsKey((key) => key + 1);
+      toast(`已把 ${accountPlatformName(account)} · ${account.username} 绑定到这个仓库`, "ok");
+    } catch (error) {
+      failed("绑定仓库", error);
+    }
+  }
+
+  async function beginRemoveAccount(account: GitAccountProfile) {
+    const bound = await listBindings().catch(() => []);
+    setRemoveBindings(bound
+      .filter((b) => b.platform === account.platform && b.account.toLowerCase() === account.username.toLowerCase())
+      .map((b) => b.repo));
+    setRemoveAccount(account);
   }
 
   async function copyAccountContext(account: GitAccountProfile) {
@@ -770,14 +797,17 @@ export default function Git() {
             <button className="pr sm soft" disabled={busy || !accountReady || !shells.gitbash} title={!accountReady ? credentialBadge.detail : "打开该账号的 Git Bash 终端"} onClick={() => openAccountTerminal(account, "gitbash")}><i className="ti ti-brand-git" /> Bash</button>
             <button className="pr sm soft" disabled={busy || !accountReady || !shells.cmd} title={!accountReady ? credentialBadge.detail : "打开该账号的 cmd 终端"} onClick={() => openAccountTerminal(account, "cmd")}><i className="ti ti-terminal" /> cmd</button>
             </>}
-            <button className="gh sm" disabled={busy || !accountReady} title={!accountReady ? credentialBadge.detail : "写入普通终端默认提交身份和该平台默认 HTTPS 账号"} onClick={() => setAccountGlobal(account)}><i className="ti ti-user-check" /> 设为全局</button>
+            <button className="pr sm soft" disabled={busy || !accountReady} title={!accountReady ? credentialBadge.detail : "写进仓库自己的 .git/config：在这个仓库里推送都用这个账号"} onClick={() => bindAccountToRepo(account)}><i className="ti ti-link" /> 绑定到仓库</button>
+            <button className="gh sm" disabled={busy || !accountReady} title={!accountReady ? credentialBadge.detail : account.platform === "github" ? "GitHub 的全局凭据由 gh 管理，此按钮只设置提交身份；推送账号请用「绑定到仓库」" : "写入普通终端默认提交身份和该平台默认 HTTPS 账号"} onClick={() => setAccountGlobal(account)}><i className="ti ti-user-check" /> 设为全局</button>
             <button className="gh sm" disabled={busy || !accountReady} title={!accountReady ? credentialBadge.detail : undefined} onClick={() => beginInit(account)}><i className="ti ti-folder-plus" /> 初始化工程</button>
             <button className="gh sm" disabled={busy || !accountReady} title={!accountReady ? credentialBadge.detail : "复制该账号的 Git 操作摘要，方便 AI 按指定账号操作仓库"} onClick={() => copyAccountContext(account)}><i className="ti ti-copy" /> 复制摘要给 AI</button>
             <button className="gh sm" disabled={busy} title="设置提交身份" onClick={() => beginEditIdentity(account)}><i className="ti ti-id" /></button>
-            <button className="gh sm danger" disabled={busy} title="移除账号" onClick={() => setRemoveAccount(account)}><i className="ti ti-trash" /></button>
+            <button className="gh sm danger" disabled={busy} title="移除账号" onClick={() => beginRemoveAccount(account)}><i className="ti ti-trash" /></button>
           </div>
         </div>;
       })}
+
+      <Bindings refreshKey={bindingsKey} busy={busy} />
 
       <div className="grouphd" style={{ marginTop: 18 }}><span className="gt"><i className="ti ti-world-bolt" /> Git 代理 <span className="cnt">Git 全局网络配置</span></span></div>
       <div className="srcrow">
@@ -882,7 +912,7 @@ export default function Git() {
         />
       )}
       {removeAccount && (
-        <ConfirmModal title="移除账号执行环境" icon="ti-trash" danger busy={busy} message={<>将从本机移除 <b>{accountPlatformName(removeAccount)} · {removeAccount.username}</b> 的安全凭据。该操作不会删除远程仓库。</>} confirmLabel={busy ? "移除中…" : "确认移除"} onConfirm={confirmRemoveAccount} onClose={() => setRemoveAccount(null)} />
+        <ConfirmModal title="移除账号执行环境" icon="ti-trash" danger busy={busy} message={<>将从本机移除 <b>{accountPlatformName(removeAccount)} · {removeAccount.username}</b> 的安全凭据。该操作不会删除远程仓库。{removeBindings.length > 0 && <><br />它绑定的 {removeBindings.length} 个仓库会一并解绑：{removeBindings.join("、")}</>}</>} confirmLabel={busy ? "移除中…" : "确认移除"} onConfirm={confirmRemoveAccount} onClose={() => setRemoveAccount(null)} />
       )}
       {failure && askingFailure && <AiAskModal title="为什么失败" sub={failure.action} waiting="AI 正在看报错…" onClose={() => setAskingFailure(false)}
         note="发给 AI 的是：这次操作的名称和报错原文。看起来像密钥、令牌的内容会先遮掉。"
