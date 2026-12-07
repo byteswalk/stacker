@@ -1,7 +1,6 @@
 use super::repo::{self, GitCmd};
 use super::store::{GitBinding, Identity};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 /// A temporary home for Git: its own global config holding the gh helper the way this
 /// machine has it, no system config, and repositories under a temp folder.
@@ -69,12 +68,8 @@ impl Sandbox {
 
     /// Runs git in `repo` with the sandbox's config and returns stdout, untrimmed.
     pub(crate) fn local(&self, repo: &Path, args: &[&str]) -> String {
-        let mut command = Command::new("git");
-        command.arg("-C").arg(repo).args(args);
-        for (key, value) in self.git().env {
-            command.env(key, value);
-        }
-        String::from_utf8_lossy(&command.output().unwrap().stdout).into_owned()
+        let out = self.git().output(repo, args).unwrap();
+        String::from_utf8_lossy(&out.stdout).into_owned()
     }
 }
 
