@@ -75,7 +75,9 @@ fn fill_token(git: &GitCmd, b: &GitBinding) -> Result<Option<String>, String> {
 /// The login the token belongs to; None when the service has no way to say.
 fn token_login(b: &GitBinding, token: &str) -> Result<Option<String>, String> {
     match b.platform.as_str() {
-        "github" | "gitee" => verify_platform_token(&b.platform, token).map(|user| Some(user.login)),
+        "github" | "gitee" => {
+            verify_platform_token(&b.platform, token).map(|user| Some(user.login))
+        }
         _ => {
             let Some(profile) = saved_profile(&b.platform, &b.account) else {
                 return Ok(None);
@@ -130,7 +132,13 @@ pub fn run(git: &GitCmd, b: &GitBinding) -> CheckReport {
             state
                 .helpers
                 .iter()
-                .map(|h| if h.is_empty() { "（清空）" } else { h.as_str() })
+                .map(|h| {
+                    if h.is_empty() {
+                        "（清空）"
+                    } else {
+                        h.as_str()
+                    }
+                })
                 .collect::<Vec<_>>()
                 .join("、")
         };
@@ -272,7 +280,11 @@ mod tests {
         repo::write(&git, &repo_dir, &binding).unwrap();
         sandbox.local(
             &repo_dir,
-            &["config", "credential.https://github.com.username", "someone"],
+            &[
+                "config",
+                "credential.https://github.com.username",
+                "someone",
+            ],
         );
         let report = run(&git, &binding);
         assert_eq!(report.status, "changed");

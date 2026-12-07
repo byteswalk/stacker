@@ -63,7 +63,9 @@ pub fn same_repo(a: &str, b: &str) -> bool {
 pub fn new_id() -> String {
     format!(
         "b{}",
-        chrono::Local::now().timestamp_nanos_opt().unwrap_or_default()
+        chrono::Local::now()
+            .timestamp_nanos_opt()
+            .unwrap_or_default()
     )
 }
 

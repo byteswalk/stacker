@@ -117,10 +117,9 @@ pub fn repo_root(git: &GitCmd, dir: &Path) -> Result<String, String> {
     }
     let common = PathBuf::from(output_text(&out));
     let root = match common.file_name() {
-        Some(name) if name.eq_ignore_ascii_case(".git") => common
-            .parent()
-            .map(Path::to_path_buf)
-            .unwrap_or(common),
+        Some(name) if name.eq_ignore_ascii_case(".git") => {
+            common.parent().map(Path::to_path_buf).unwrap_or(common)
+        }
         _ => common,
     };
     Ok(root.to_string_lossy().replace('\\', "/"))
@@ -142,7 +141,12 @@ pub fn read_state(
     let section = section(protocol, host);
     let out = git.output(
         repo,
-        &["config", "--local", "--get-all", &format!("{section}.helper")],
+        &[
+            "config",
+            "--local",
+            "--get-all",
+            &format!("{section}.helper"),
+        ],
     )?;
     // Not trimmed: the first value is the empty reset line.
     let helpers = if out.status.success() {
@@ -196,7 +200,12 @@ pub fn write(git: &GitCmd, repo: &Path, b: &GitBinding) -> Result<(), String> {
     )?;
     git.run(
         repo,
-        &["config", "--local", &format!("{section}.username"), &b.account],
+        &[
+            "config",
+            "--local",
+            &format!("{section}.username"),
+            &b.account,
+        ],
         "写入仓库配置失败",
     )?;
     if let Some(identity) = &b.identity {
@@ -220,8 +229,14 @@ pub fn write_identity(git: &GitCmd, repo: &Path, identity: &Identity) -> Result<
 
 /// Takes out the identity only where it still holds the values Stacker wrote.
 pub fn clear_identity(git: &GitCmd, repo: &Path, identity: &Identity) -> Result<(), String> {
-    for (key, value) in [("user.name", &identity.name), ("user.email", &identity.email)] {
-        if git.get(repo, &["config", "--local", "--get", key]).as_deref() == Some(value.as_str())
+    for (key, value) in [
+        ("user.name", &identity.name),
+        ("user.email", &identity.email),
+    ] {
+        if git
+            .get(repo, &["config", "--local", "--get", key])
+            .as_deref()
+            == Some(value.as_str())
         {
             unset_all(git, repo, key)?;
         }
@@ -333,12 +348,18 @@ mod tests {
     #[test]
     fn ssh_and_local_remotes_are_not_bindable() {
         assert_eq!(parse_remote("git@github.com:byteswalk/stacker.git"), None);
-        assert_eq!(parse_remote("ssh://git@github.com/byteswalk/stacker.git"), None);
+        assert_eq!(
+            parse_remote("ssh://git@github.com/byteswalk/stacker.git"),
+            None
+        );
         assert_eq!(parse_remote("D:/backup/stacker.git"), None);
     }
 
     #[test]
     fn the_credential_section_names_protocol_and_host() {
-        assert_eq!(section("https", "github.com"), "credential.https://github.com");
+        assert_eq!(
+            section("https", "github.com"),
+            "credential.https://github.com"
+        );
     }
 }

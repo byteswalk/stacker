@@ -116,10 +116,7 @@ pub fn set_identity(
     let index = find(&all, id)?;
     let repo = all[index].repo.clone();
     let repo_path = Path::new(&repo);
-    for other in all
-        .iter_mut()
-        .filter(|b| store::same_repo(&b.repo, &repo))
-    {
+    for other in all.iter_mut().filter(|b| store::same_repo(&b.repo, &repo)) {
         if let Some(old) = other.identity.take() {
             repo::clear_identity(git, repo_path, &old)?;
         }

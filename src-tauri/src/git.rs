@@ -398,6 +398,14 @@ pub async fn git_account_remove_token(
         ensure_gcm(&git)?;
         let platform = normalize_platform(&platform)?;
         let username = normalize_account_username(&platform, &username)?;
+        // Bindings name the account in repositories' own config; take them out while the
+        // account is still known, so no repository is left pointing at a removed token.
+        crate::git_binding::ops::remove_account(
+            &crate::git_binding::repo::GitCmd::system()?,
+            &crate::git_binding::store::default_path(),
+            &platform,
+            &username,
+        )?;
         let saved_profile = load_account_profiles().into_iter().find(|profile| {
             profile.platform == platform && profile.username.eq_ignore_ascii_case(&username)
         });
@@ -894,7 +902,10 @@ fn account_credential_exists_raw(git: &Path, protocol: &str, host: &str, usernam
         .is_some_and(|password| !password.is_empty())
 }
 
-pub(crate) fn resolve_account_profile(platform: &str, username: &str) -> Result<GitAccountProfile, String> {
+pub(crate) fn resolve_account_profile(
+    platform: &str,
+    username: &str,
+) -> Result<GitAccountProfile, String> {
     let platform = normalize_platform(platform)?;
     let username = normalize_account_username(&platform, username)?;
     let profile = account_profiles()?
@@ -3099,7 +3110,10 @@ pub(crate) fn hide_window(cmd: &mut Command) {
     }
 }
 
-pub(crate) fn command_output_timeout(mut command: Command, timeout: Duration) -> Result<Output, String> {
+pub(crate) fn command_output_timeout(
+    mut command: Command,
+    timeout: Duration,
+) -> Result<Output, String> {
     let mut child = command.spawn().map_err(|e| e.to_string())?;
     let stdout_handle = drain_pipe(child.stdout.take());
     let stderr_handle = drain_pipe(child.stderr.take());

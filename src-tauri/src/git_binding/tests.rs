@@ -48,7 +48,12 @@ impl Sandbox {
         self.local(&path, &["init", "-q"]);
         self.local(
             &path,
-            &["remote", "add", "origin", "https://github.com/byteswalk/stacker.git"],
+            &[
+                "remote",
+                "add",
+                "origin",
+                "https://github.com/byteswalk/stacker.git",
+            ],
         );
         self.local(
             &path,
@@ -115,7 +120,12 @@ fn a_binding_replaces_the_global_helper_in_its_repository_only() {
 
     let helpers = sandbox.local(
         &bound,
-        &["config", "--local", "--get-all", "credential.https://github.com.helper"],
+        &[
+            "config",
+            "--local",
+            "--get-all",
+            "credential.https://github.com.helper",
+        ],
     );
     assert_eq!(helpers, format!("\n{}\n", repo::HELPER));
     assert_eq!(
@@ -130,7 +140,11 @@ fn a_binding_replaces_the_global_helper_in_its_repository_only() {
 
     let untouched = sandbox.local(
         &other,
-        &["config", "--get-all", "credential.https://github.com.helper"],
+        &[
+            "config",
+            "--get-all",
+            "credential.https://github.com.helper",
+        ],
     );
     assert_eq!(untouched, "\n!gh auth git-credential\n");
     assert_eq!(
@@ -166,7 +180,11 @@ fn state_reads_back_what_was_written_and_notices_edits() {
 
     sandbox.local(
         &repo,
-        &["config", "credential.https://github.com.username", "someone"],
+        &[
+            "config",
+            "credential.https://github.com.username",
+            "someone",
+        ],
     );
     let state = repo::read_state(&git, &repo, "https", "github.com").unwrap();
     assert!(!repo::is_applied(&state, "byteswalk"));
@@ -181,7 +199,11 @@ fn removing_takes_out_only_what_stacker_wrote() {
     sandbox.local(&repo, &["config", "core.autocrlf", "input"]);
     sandbox.local(
         &repo,
-        &["config", "credential.https://github.com.useHttpPath", "true"],
+        &[
+            "config",
+            "credential.https://github.com.useHttpPath",
+            "true",
+        ],
     );
     let binding = github(&repo, "byteswalk", true);
     repo::write(&git, &repo, &binding).unwrap();
@@ -222,7 +244,11 @@ fn removing_keeps_keys_the_user_changed() {
     repo::write(&git, &repo, &binding).unwrap();
     sandbox.local(
         &repo,
-        &["config", "credential.https://github.com.username", "someone"],
+        &[
+            "config",
+            "credential.https://github.com.username",
+            "someone",
+        ],
     );
     sandbox.local(&repo, &["config", "user.name", "Someone Else"]);
     repo::remove(&git, &repo, &binding).unwrap();
@@ -288,18 +314,43 @@ fn binding_two_hosts_keeps_both_and_one_identity() {
     let sandbox = Sandbox::new();
     let git = sandbox.git();
     let repo = sandbox.repo("r");
-    let github = ops::add(&git, &sandbox.store(), &repo, &profile("github", "byteswalk", true)).unwrap();
-    let gitee = ops::add(&git, &sandbox.store(), &repo.join(".git"), &profile("gitee", "shaxiong", true)).unwrap();
+    let github = ops::add(
+        &git,
+        &sandbox.store(),
+        &repo,
+        &profile("github", "byteswalk", true),
+    )
+    .unwrap();
+    let gitee = ops::add(
+        &git,
+        &sandbox.store(),
+        &repo.join(".git"),
+        &profile("gitee", "shaxiong", true),
+    )
+    .unwrap();
     assert!(github.identity.is_some());
-    assert!(gitee.identity.is_none(), "the first binding keeps the identity");
+    assert!(
+        gitee.identity.is_none(),
+        "the first binding keeps the identity"
+    );
     assert_eq!(gitee.repo, github.repo);
 
     let views = ops::list(&git, &sandbox.store());
     assert_eq!(views.len(), 2);
     assert!(views.iter().all(|view| view.exists && view.applied));
-    let origin = views[0].remotes.iter().find(|r| r.name == "origin").unwrap();
-    assert_eq!((origin.account.as_deref(), origin.bound), (Some("byteswalk"), true));
-    assert_eq!(sandbox.local(&repo, &["config", "user.name"]).trim(), "byteswalk");
+    let origin = views[0]
+        .remotes
+        .iter()
+        .find(|r| r.name == "origin")
+        .unwrap();
+    assert_eq!(
+        (origin.account.as_deref(), origin.bound),
+        (Some("byteswalk"), true)
+    );
+    assert_eq!(
+        sandbox.local(&repo, &["config", "user.name"]).trim(),
+        "byteswalk"
+    );
 }
 
 #[test]
@@ -307,15 +358,41 @@ fn binding_the_same_host_again_replaces_the_account() {
     let sandbox = Sandbox::new();
     let git = sandbox.git();
     let repo = sandbox.repo("r");
-    ops::add(&git, &sandbox.store(), &repo, &profile("github", "byteswalk", true)).unwrap();
-    let second = ops::add(&git, &sandbox.store(), &repo, &profile("github", "nexatunnel", true)).unwrap();
-    assert!(second.identity.is_some(), "the replacement takes over the identity");
+    ops::add(
+        &git,
+        &sandbox.store(),
+        &repo,
+        &profile("github", "byteswalk", true),
+    )
+    .unwrap();
+    let second = ops::add(
+        &git,
+        &sandbox.store(),
+        &repo,
+        &profile("github", "nexatunnel", true),
+    )
+    .unwrap();
+    assert!(
+        second.identity.is_some(),
+        "the replacement takes over the identity"
+    );
     let views = ops::list(&git, &sandbox.store());
     assert_eq!(views.len(), 1);
     assert_eq!(views[0].binding.account, "nexatunnel");
-    assert_eq!(sandbox.local(&repo, &["config", "user.name"]).trim(), "nexatunnel");
     assert_eq!(
-        sandbox.local(&repo, &["config", "--local", "--get-all", "credential.https://github.com.helper"]),
+        sandbox.local(&repo, &["config", "user.name"]).trim(),
+        "nexatunnel"
+    );
+    assert_eq!(
+        sandbox.local(
+            &repo,
+            &[
+                "config",
+                "--local",
+                "--get-all",
+                "credential.https://github.com.helper"
+            ]
+        ),
         format!("\n{}\n", repo::HELPER)
     );
 }
@@ -325,12 +402,39 @@ fn the_identity_can_move_to_another_binding() {
     let sandbox = Sandbox::new();
     let git = sandbox.git();
     let repo = sandbox.repo("r");
-    ops::add(&git, &sandbox.store(), &repo, &profile("github", "byteswalk", true)).unwrap();
-    let gitee = ops::add(&git, &sandbox.store(), &repo, &profile("gitee", "shaxiong", true)).unwrap();
-    ops::set_identity(&git, &sandbox.store(), &gitee.id, &profile("gitee", "shaxiong", true)).unwrap();
-    assert_eq!(sandbox.local(&repo, &["config", "user.name"]).trim(), "shaxiong");
+    ops::add(
+        &git,
+        &sandbox.store(),
+        &repo,
+        &profile("github", "byteswalk", true),
+    )
+    .unwrap();
+    let gitee = ops::add(
+        &git,
+        &sandbox.store(),
+        &repo,
+        &profile("gitee", "shaxiong", true),
+    )
+    .unwrap();
+    ops::set_identity(
+        &git,
+        &sandbox.store(),
+        &gitee.id,
+        &profile("gitee", "shaxiong", true),
+    )
+    .unwrap();
+    assert_eq!(
+        sandbox.local(&repo, &["config", "user.name"]).trim(),
+        "shaxiong"
+    );
     let views = ops::list(&git, &sandbox.store());
-    assert_eq!(views.iter().filter(|v| v.binding.identity.is_some()).count(), 1);
+    assert_eq!(
+        views
+            .iter()
+            .filter(|v| v.binding.identity.is_some())
+            .count(),
+        1
+    );
 }
 
 #[test]
@@ -338,10 +442,25 @@ fn an_account_without_identity_binds_credentials_only() {
     let sandbox = Sandbox::new();
     let git = sandbox.git();
     let repo = sandbox.repo("r");
-    let binding = ops::add(&git, &sandbox.store(), &repo, &profile("github", "byteswalk", false)).unwrap();
+    let binding = ops::add(
+        &git,
+        &sandbox.store(),
+        &repo,
+        &profile("github", "byteswalk", false),
+    )
+    .unwrap();
     assert!(binding.identity.is_none());
-    assert_eq!(sandbox.local(&repo, &["config", "--local", "user.name"]), "");
-    let err = ops::set_identity(&git, &sandbox.store(), &binding.id, &profile("github", "byteswalk", false)).unwrap_err();
+    assert_eq!(
+        sandbox.local(&repo, &["config", "--local", "user.name"]),
+        ""
+    );
+    let err = ops::set_identity(
+        &git,
+        &sandbox.store(),
+        &binding.id,
+        &profile("github", "byteswalk", false),
+    )
+    .unwrap_err();
     assert_eq!(err, "这个账号还没设置提交身份，请先在账号上设置。");
 }
 
@@ -350,8 +469,21 @@ fn reapply_restores_an_edited_binding() {
     let sandbox = Sandbox::new();
     let git = sandbox.git();
     let repo = sandbox.repo("r");
-    let binding = ops::add(&git, &sandbox.store(), &repo, &profile("github", "byteswalk", false)).unwrap();
-    sandbox.local(&repo, &["config", "credential.https://github.com.username", "someone"]);
+    let binding = ops::add(
+        &git,
+        &sandbox.store(),
+        &repo,
+        &profile("github", "byteswalk", false),
+    )
+    .unwrap();
+    sandbox.local(
+        &repo,
+        &[
+            "config",
+            "credential.https://github.com.username",
+            "someone",
+        ],
+    );
     assert!(!ops::list(&git, &sandbox.store())[0].applied);
     ops::reapply(&git, &sandbox.store(), &binding.id).unwrap();
     assert!(ops::list(&git, &sandbox.store())[0].applied);
@@ -362,7 +494,13 @@ fn a_deleted_repository_shows_as_missing_and_can_be_forgotten() {
     let sandbox = Sandbox::new();
     let git = sandbox.git();
     let repo = sandbox.repo("gone");
-    let binding = ops::add(&git, &sandbox.store(), &repo, &profile("github", "byteswalk", true)).unwrap();
+    let binding = ops::add(
+        &git,
+        &sandbox.store(),
+        &repo,
+        &profile("github", "byteswalk", true),
+    )
+    .unwrap();
     std::fs::remove_dir_all(&repo).unwrap();
     let views = ops::list(&git, &sandbox.store());
     assert!(!views[0].exists);
@@ -377,21 +515,56 @@ fn removing_an_account_unbinds_all_its_repositories() {
     let git = sandbox.git();
     let a = sandbox.repo("a");
     let b = sandbox.repo("b");
-    ops::add(&git, &sandbox.store(), &a, &profile("github", "byteswalk", true)).unwrap();
-    ops::add(&git, &sandbox.store(), &b, &profile("github", "byteswalk", true)).unwrap();
-    ops::add(&git, &sandbox.store(), &b, &profile("gitee", "shaxiong", false)).unwrap();
+    ops::add(
+        &git,
+        &sandbox.store(),
+        &a,
+        &profile("github", "byteswalk", true),
+    )
+    .unwrap();
+    ops::add(
+        &git,
+        &sandbox.store(),
+        &b,
+        &profile("github", "byteswalk", true),
+    )
+    .unwrap();
+    ops::add(
+        &git,
+        &sandbox.store(),
+        &b,
+        &profile("gitee", "shaxiong", false),
+    )
+    .unwrap();
     ops::remove_account(&git, &sandbox.store(), "github", "ByteSwalk").unwrap();
     let views = ops::list(&git, &sandbox.store());
     assert_eq!(views.len(), 1);
     assert_eq!(views[0].binding.account, "shaxiong");
-    assert_eq!(sandbox.local(&a, &["config", "--local", "--get-all", "credential.https://github.com.helper"]), "");
+    assert_eq!(
+        sandbox.local(
+            &a,
+            &[
+                "config",
+                "--local",
+                "--get-all",
+                "credential.https://github.com.helper"
+            ]
+        ),
+        ""
+    );
 }
 
 #[test]
 fn a_plain_folder_is_refused_without_writing_anything() {
     let sandbox = Sandbox::new();
     let plain = tempfile::tempdir().unwrap();
-    let err = ops::add(&sandbox.git(), &sandbox.store(), plain.path(), &profile("github", "byteswalk", true)).unwrap_err();
+    let err = ops::add(
+        &sandbox.git(),
+        &sandbox.store(),
+        plain.path(),
+        &profile("github", "byteswalk", true),
+    )
+    .unwrap_err();
     assert_eq!(err, "这个文件夹不是 Git 仓库。");
     assert!(!sandbox.store().exists());
 }
