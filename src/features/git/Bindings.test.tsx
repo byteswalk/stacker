@@ -71,7 +71,7 @@ describe("Bindings", () => {
 
   it("copies the note for agents", async () => {
     vi.mocked(invoke).mockImplementation(async (command: string) =>
-      command === "git_binding_agent_note" ? { text: "本仓库的 Git 账号已由 Stacker 绑定", gh_hint: null } : [bound]);
+      command === "git_binding_agent_note" ? { text: "本仓库的 Git 账号已由 Stacker 绑定" } : [bound]);
     await render();
     await act(async () => button("复制说明给智能体")!.click());
     expect(vi.mocked(invoke)).toHaveBeenCalledWith("git_binding_agent_note", { repo: "D:/Projects/rust/envswitch" });

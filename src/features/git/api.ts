@@ -8,7 +8,7 @@ export type BindingView = {
 };
 export type CheckStatus = "ok" | "no_push" | "changed" | "missing_repo" | "no_token" | "wrong_account" | "failed";
 export type CheckReport = { status: CheckStatus; message: string; login?: string | null; remotes: { name: string; url: string; push?: boolean | null }[] };
-export type AgentNote = { text: string; gh_hint?: string | null };
+export type AgentNote = { text: string };
 export type RepoGroup = { repo: string; items: BindingView[] };
 
 export const listBindings = () => invoke<BindingView[]>("git_binding_list");

@@ -41,7 +41,7 @@ export function Bindings({ refreshKey, busy }: { refreshKey: number; busy: boole
     try {
       const note = await agentNote(repo);
       await navigator.clipboard.writeText(note.text);
-      toast(note.gh_hint ? `已复制。${note.gh_hint}` : "已复制，粘贴给智能体即可", note.gh_hint ? "info" : "ok");
+      toast("已复制，粘贴给智能体即可", "ok");
     } catch (error) { toast("复制说明失败：" + error, "err"); }
   }
 

@@ -83,15 +83,17 @@
 绑定的仓库可以「复制提交推送说明」，生成一段文字给智能体，例如：
 
 ```text
-本仓库的 Git 账号已由 Stacker 绑定，直接 git push 即可，不要执行 gh auth switch。
+本仓库的 Git 账号已由 Stacker 绑定，直接 git push 即可，不要执行 gh auth switch 或 gh auth login。
 - origin → github.com/byteswalk/stacker，账号 byteswalk
 - gitee → gitee.com/shaxiong/stacker，账号 shaxiong
-需要 gh 命令（Release、PR）时，用 byteswalk 的令牌临时执行，不切换活动账号：
-  GH_TOKEN=$(gh auth token --user byteswalk) gh release create ...
+需要 gh 命令（Release、PR）时，在仓库目录里从 Git 取 byteswalk 的令牌，只给这一条命令用：
+  bash：GH_TOKEN=$(printf 'protocol=https\nhost=github.com\n\n' | git credential fill | sed -n 's/^password=//p') gh release create ...
+  PowerShell：$env:GH_TOKEN = ("ignore=1","protocol=https","host=github.com","" | git credential fill | Select-String '^password=(.+)').Matches[0].Groups[1].Value; gh release create ...; Remove-Item Env:GH_TOKEN
 ```
 
 - 只提供复制，不自动写进项目文件：项目说明文件可能会被提交到仓库，写不写、写哪里由用户决定。
-- `gh auth token --user` 需要 gh 2.40 及以上（本机是 2.96，已验证可用）。gh 里没有这个账号时，说明里省略 gh 这部分，并在界面提示用 `gh auth login` 加上这个账号。
+- gh 的令牌从仓库自己的凭据绑定里取（`git credential fill`），gh 不用登录任何账号，活动账号也不变。
+- PowerShell 写法的第一行 `ignore=1` 用来吸收 Windows PowerShell 管道开头的 BOM，Git 会忽略不认识的键。
 
 ## 6. 界面
 

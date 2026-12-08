@@ -13,7 +13,6 @@ use ops::BindingView;
 use repo::GitCmd;
 use serde::Serialize;
 use std::path::Path;
-use std::time::Duration;
 
 async fn blocking<T: Send + 'static>(
     job: impl FnOnce() -> Result<T, String> + Send + 'static,
@@ -99,20 +98,6 @@ pub async fn git_binding_check(id: String) -> Result<check::CheckReport, String>
 #[derive(Serialize)]
 pub struct AgentNote {
     pub text: String,
-    /// Shown beside the copy button when gh has no token for the bound GitHub account.
-    pub gh_hint: Option<String>,
-}
-
-/// True when gh can hand out this account's token. The token it prints is discarded.
-fn gh_has_account(account: &str) -> bool {
-    let Some(gh) = crate::env::resolve_fresh("gh.exe") else {
-        return false;
-    };
-    let mut command = std::process::Command::new(gh);
-    command.args(["auth", "token", "--user", account]);
-    crate::git::hide_window(&mut command);
-    crate::git::command_output_timeout(command, Duration::from_secs(10))
-        .is_ok_and(|out| out.status.success())
 }
 
 #[tauri::command]
@@ -140,23 +125,16 @@ pub async fn git_binding_agent_note(repo: String) -> Result<AgentNote, String> {
                 },
             })
             .collect();
-        let github = views
+        let gh = views
             .iter()
             .find(|v| v.binding.platform == "github")
-            .map(|v| v.binding.account.clone());
-        let (gh_account, gh_hint) = match github {
-            Some(account) if gh_has_account(&account) => (Some(account), None),
-            Some(account) => (
-                None,
-                Some(format!(
-                    "gh 里没有 {account}，说明里省略了 gh 的写法。需要的话先执行 gh auth login 加上这个账号。"
-                )),
-            ),
-            None => (None, None),
-        };
+            .map(|v| note::NoteGh {
+                account: &v.binding.account,
+                protocol: &v.binding.protocol,
+                host: &v.binding.host,
+            });
         Ok(AgentNote {
-            text: note::build(&remotes, gh_account.as_deref()),
-            gh_hint,
+            text: note::build(&remotes, gh),
         })
     })
     .await
