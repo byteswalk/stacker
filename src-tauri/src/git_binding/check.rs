@@ -104,15 +104,19 @@ fn push_permission(platform: &str, token: &str, path: &str) -> Option<bool> {
         .timeout_connect(Duration::from_secs(15))
         .timeout_read(Duration::from_secs(15))
         .build();
-    let body = agent
+    let response = agent
         .get(&url)
         .set("Authorization", &authorization)
         .set("Accept", "application/json")
         .set("User-Agent", "Stacker")
-        .call()
-        .ok()?
-        .into_string()
-        .ok()?;
+        .call();
+    let body = match response {
+        Ok(response) => response.into_string().ok()?,
+        // The token was just verified, so a 404 means this account cannot see the
+        // repository: it is missing or private to others, and a push would fail.
+        Err(ureq::Error::Status(404, _)) => return Some(false),
+        Err(_) => return None,
+    };
     parse_push_permission(platform, &body)
 }
 
