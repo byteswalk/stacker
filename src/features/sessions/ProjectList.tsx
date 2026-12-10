@@ -51,7 +51,7 @@ const COLUMNS: { key: SortKey; label: string }[] = [
   { key: "sessions", label: "会话" },
   { key: "orphans", label: "孤儿" },
   { key: "bytes", label: "占用" },
-  { key: "updatedAt", label: "最后活动" },
+  { key: "updatedAt", label: "最后对话" },
 ];
 
 export function ProjectList({ rows, loading, onPick, onHandoff }: { rows: ProjectRow[]; loading: boolean; onPick: (key: string) => void; onHandoff: (key: string) => void }) {

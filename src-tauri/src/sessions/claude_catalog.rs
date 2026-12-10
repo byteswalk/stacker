@@ -30,6 +30,8 @@ pub struct Head {
     pub summary: Option<String>,
     pub first_user_message: Option<String>,
     pub worktree_cwd: Option<String>,
+    /// Seconds; the latest user or assistant message seen, 0 when none had a time.
+    pub last_chat_at: u64,
 }
 
 pub(crate) fn is_link(path: &Path) -> bool {
@@ -130,7 +132,20 @@ fn non_empty(v: &Value, key: &str) -> Option<String> {
         .map(str::to_string)
 }
 
+/// The time of a user or assistant message; other records (titles, summaries, snapshots)
+/// are written without anyone talking.
+fn message_time(v: &Value) -> Option<u64> {
+    if !matches!(v.get("type").and_then(Value::as_str), Some("user" | "assistant")) {
+        return None;
+    }
+    let at = chrono::DateTime::parse_from_rfc3339(v.get("timestamp")?.as_str()?).ok()?;
+    u64::try_from(at.timestamp()).ok()
+}
+
 fn absorb(head: &mut Head, v: &Value) {
+    if let Some(at) = message_time(v) {
+        head.last_chat_at = head.last_chat_at.max(at);
+    }
     let field = |key: &str| v.get(key).and_then(Value::as_str).unwrap_or("").to_string();
     if head.session_id.is_empty() {
         head.session_id = field("sessionId");
@@ -218,12 +233,23 @@ pub fn read_head(path: &Path) -> Result<Head, String> {
             let _ = file.take(TAIL_BYTES).read_to_end(&mut tail);
             let text = String::from_utf8_lossy(&tail);
             // Skip the first line when it is probably partial.
-            for line in text.lines().skip(usize::from(start > 0)) {
+            let lines: Vec<&str> = text.lines().skip(usize::from(start > 0)).collect();
+            for line in &lines {
                 if line.contains("\"custom-title\"") || line.contains("\"summary\"") {
                     if let Ok(v) = serde_json::from_str::<Value>(line) {
                         absorb(&mut head, &v);
                     }
                 }
+            }
+            // The last message is the only one needed, so the tail is read backwards.
+            let last = lines.iter().rev().find_map(|line| {
+                (line.contains("\"type\":\"user\"") || line.contains("\"type\":\"assistant\""))
+                    .then(|| serde_json::from_str::<Value>(line).ok())
+                    .flatten()
+                    .and_then(|v| message_time(&v))
+            });
+            if let Some(at) = last {
+                head.last_chat_at = head.last_chat_at.max(at);
             }
         }
     }
@@ -380,6 +406,7 @@ fn session_from(
         copies: Vec::new(),
         imported_from: None,
         imported_by: Vec::new(),
+        last_chat_at: head.last_chat_at,
     })
 }
 
@@ -437,6 +464,7 @@ pub fn merge_copies(sessions: Vec<Session>) -> Vec<Session> {
             let mut primary = group.remove(0);
             for copy in group {
                 primary.bytes += copy.bytes;
+                primary.last_chat_at = primary.last_chat_at.max(copy.last_chat_at);
                 primary.copies.push(copy.path);
                 for child in copy.children {
                     if !primary
@@ -655,5 +683,48 @@ mod tests {
             read_head(&path).unwrap().custom_title.as_deref(),
             Some("Renamed later")
         );
+    }
+
+    #[test]
+    fn the_last_chat_is_the_latest_message_not_the_latest_record() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("s.jsonl");
+        let text = [
+            line(serde_json::json!({"type":"user","sessionId":"s","timestamp":"2026-12-01T08:00:00.000Z","message":{"content":"hi"}})),
+            line(serde_json::json!({"type":"assistant","timestamp":"2026-12-01T08:00:05.000Z","message":{"content":"hello"}})),
+            // Written later by the app, with nobody talking.
+            line(serde_json::json!({"type":"custom-title","customTitle":"T","timestamp":"2026-12-09T00:00:00.000Z"})),
+        ]
+        .concat();
+        fs::write(&path, text).unwrap();
+        assert_eq!(read_head(&path).unwrap().last_chat_at, 1_796_112_005);
+    }
+
+    #[test]
+    fn the_last_chat_of_a_long_transcript_comes_from_its_tail() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("big.jsonl");
+        let filler = line(
+            serde_json::json!({"type":"assistant","timestamp":"2026-11-01T00:00:00Z","message":{"content":"x".repeat(4096)}}),
+        );
+        let mut text = filler.repeat(400);
+        text.push_str(&line(
+            serde_json::json!({"type":"user","timestamp":"2026-12-01T08:00:00Z","message":{"content":"latest"}}),
+        ));
+        text.push_str(&line(serde_json::json!({"type":"file-history-snapshot"})));
+        fs::write(&path, text).unwrap();
+        assert_eq!(read_head(&path).unwrap().last_chat_at, 1_796_112_000);
+    }
+
+    #[test]
+    fn a_transcript_without_times_has_no_last_chat() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("old.jsonl");
+        fs::write(
+            &path,
+            line(serde_json::json!({"type":"user","message":{"content":"hi"}})),
+        )
+        .unwrap();
+        assert_eq!(read_head(&path).unwrap().last_chat_at, 0);
     }
 }

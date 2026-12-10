@@ -37,6 +37,8 @@ export type Session = {
   summaryAt: number;
   /** Older transcripts of the same session in other worktree folders. */
   copies: string[];
+  /** Last message time from the transcript; 0 when it has none. */
+  lastChatAt?: number;
 };
 
 export type SessionQuery = {
@@ -48,8 +50,11 @@ export type SessionQuery = {
   fullText: boolean;
   includeAutomation: boolean;
   favoritesOnly: boolean;
+  /** Last chat at or after (seconds); 0 for no bound. */
   updatedAfter: number;
-  sort: "" | "bytes";
+  /** Last chat before (seconds); 0 for no bound. */
+  updatedBefore: number;
+  sort: "" | "bytes" | "idle";
   offset: number;
 };
 
@@ -77,7 +82,7 @@ export type DeleteJob = { id: string; state: string; done: number; total: number
 
 export const EMPTY_QUERY: SessionQuery = {
   agent: "", project: "", status: "", client: "", search: "", fullText: false,
-  includeAutomation: false, favoritesOnly: false, updatedAfter: 0, sort: "", offset: 0,
+  includeAutomation: false, favoritesOnly: false, updatedAfter: 0, updatedBefore: 0, sort: "", offset: 0,
 };
 export const EMPTY_PAGE: SessionPage = { items: [], total: 0, ids: [], totalBytes: 0, warnings: [], agents: [] };
 export const PAGE_SIZE = 40;

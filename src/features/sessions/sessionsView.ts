@@ -32,6 +32,61 @@ export const STATUS_LABEL: Record<SessionStatus, string> = {
   discarded: "应用内已删除",
 };
 
+export type Activity = "live" | "recent" | "cool" | "idle";
+
+const HOUR = 3600;
+const DAY = 86400;
+
+export const ACTIVITY_LABEL: Record<Activity, string> = {
+  live: "进行中",
+  recent: "近期",
+  cool: "冷",
+  idle: "久未聊",
+};
+
+/** The filter's wording, which says the time range each tier covers. */
+export const ACTIVITY_FILTER_LABEL: Record<Activity, string> = {
+  live: "进行中（1 小时内）",
+  recent: "7 天内",
+  cool: "7–30 天",
+  idle: "30 天以上未聊",
+};
+
+/** When the conversation was last talked in: the transcript's last message, else the store's time. */
+export function lastChat(session: { lastChatAt?: number; updatedAt: number }): number {
+  return session.lastChatAt || session.updatedAt;
+}
+
+export function activityOf(lastChatSecs: number, nowSecs: number): Activity {
+  const idle = nowSecs - lastChatSecs;
+  if (idle < HOUR) return "live";
+  if (idle < 7 * DAY) return "recent";
+  if (idle < 30 * DAY) return "cool";
+  return "idle";
+}
+
+/** The query bounds for a tier; "recent" covers everything within 7 days, live included. */
+export function activityWindow(activity: Activity | "", nowSecs: number): { updatedAfter: number; updatedBefore: number } {
+  switch (activity) {
+    case "live": return { updatedAfter: nowSecs - HOUR, updatedBefore: 0 };
+    case "recent": return { updatedAfter: nowSecs - 7 * DAY, updatedBefore: 0 };
+    case "cool": return { updatedAfter: nowSecs - 30 * DAY, updatedBefore: nowSecs - 7 * DAY };
+    case "idle": return { updatedAfter: 0, updatedBefore: nowSecs - 30 * DAY };
+    default: return { updatedAfter: 0, updatedBefore: 0 };
+  }
+}
+
+/** The tier whose bounds the query holds, "" for none, or "custom" for other bounds (set by AI search). */
+export function activityPicked(query: { updatedAfter: number; updatedBefore: number }, nowSecs: number): Activity | "" | "custom" {
+  if (!query.updatedAfter && !query.updatedBefore) return "";
+  const tiers: Activity[] = ["live", "recent", "cool", "idle"];
+  const found = tiers.find((tier) => {
+    const window = activityWindow(tier, nowSecs);
+    return window.updatedAfter === query.updatedAfter && window.updatedBefore === query.updatedBefore;
+  });
+  return found ?? "custom";
+}
+
 export function toggleSelection(current: string[], id: string): string[] {
   return current.includes(id) ? current.filter((item) => item !== id) : [...current, id];
 }

@@ -269,6 +269,7 @@ pub(crate) fn session_from(path: &Path, agent: Agent) -> Option<Session> {
         copies: Vec::new(),
         imported_from: None,
         imported_by: Vec::new(),
+        last_chat_at: 0,
     })
 }
 

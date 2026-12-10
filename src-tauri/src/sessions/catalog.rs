@@ -165,6 +165,24 @@ fn client_name(client: ClientTag) -> &'static str {
     }
 }
 
+/// When the conversation was last talked in: the last message's time when the transcript
+/// has one, otherwise the time the agent's own store gives.
+pub fn last_chat(s: &Session) -> u64 {
+    if s.last_chat_at > 0 {
+        s.last_chat_at
+    } else {
+        s.updated_at
+    }
+}
+
+pub fn sort(sessions: &mut [Session], how: &str) {
+    match how {
+        "bytes" => sessions.sort_by_key(|s| std::cmp::Reverse(s.bytes)),
+        "idle" => sessions.sort_by_key(last_chat),
+        _ => sessions.sort_by_key(|s| std::cmp::Reverse(last_chat(s))),
+    }
+}
+
 pub fn is_automation(s: &Session) -> bool {
     matches!(s.client, ClientTag::Automation | ClientTag::Sdk)
 }
@@ -187,7 +205,8 @@ pub fn filter(sessions: &[Session], q: &SessionQuery) -> Vec<Session> {
             _ => s.status != SessionStatus::Discarded,
         })
         .filter(|s| !q.favorites_only || s.favorite)
-        .filter(|s| q.updated_after == 0 || s.updated_at >= q.updated_after)
+        .filter(|s| q.updated_after == 0 || last_chat(s) >= q.updated_after)
+        .filter(|s| q.updated_before == 0 || last_chat(s) < q.updated_before)
         .filter(|s| {
             search.is_empty()
                 || s.title.to_lowercase().contains(&search)
@@ -199,11 +218,7 @@ pub fn filter(sessions: &[Session], q: &SessionQuery) -> Vec<Session> {
         })
         .cloned()
         .collect();
-    if q.sort == "bytes" {
-        out.sort_by_key(|s| std::cmp::Reverse(s.bytes));
-    } else {
-        out.sort_by_key(|s| std::cmp::Reverse(s.updated_at));
-    }
+    sort(&mut out, &q.sort);
     out
 }
 
@@ -273,7 +288,7 @@ pub fn projects(sessions: &[Session]) -> Vec<ProjectRow> {
         }
         row.orphans += usize::from(s.status == SessionStatus::Orphaned);
         row.bytes += s.bytes;
-        row.updated_at = row.updated_at.max(s.updated_at);
+        row.updated_at = row.updated_at.max(last_chat(s));
     }
     let mut out: Vec<_> = rows.into_values().collect();
     out.sort_by_key(|s| std::cmp::Reverse(s.updated_at));
@@ -311,6 +326,7 @@ pub(crate) mod tests_support {
             copies: Vec::new(),
             imported_from: None,
             imported_by: Vec::new(),
+            last_chat_at: 0,
         }
     }
 }
@@ -548,6 +564,54 @@ mod tests {
         .map(|s| s.id)
         .collect();
         assert_eq!(ids[0], "d");
+    }
+
+    fn chats() -> Vec<Session> {
+        let at = |id: &str, updated: u64, chat: u64| {
+            let mut s = tests_support::session(id);
+            s.updated_at = updated;
+            s.last_chat_at = chat;
+            s
+        };
+        vec![
+            // The app touched it at 900, but the last message was at 100.
+            at("touched", 900, 100),
+            at("recent", 500, 500),
+            // No times in the transcript: the store's own time stands.
+            at("no-times", 300, 0),
+        ]
+    }
+
+    fn ids(list: Vec<Session>) -> Vec<String> {
+        list.into_iter().map(|s| s.id).collect()
+    }
+
+    #[test]
+    fn sessions_are_ordered_by_their_last_chat() {
+        assert_eq!(
+            ids(filter(&chats(), &SessionQuery::default())),
+            ["recent", "no-times", "touched"]
+        );
+        let idle = SessionQuery {
+            sort: "idle".into(),
+            ..Default::default()
+        };
+        assert_eq!(ids(filter(&chats(), &idle)), ["touched", "no-times", "recent"]);
+    }
+
+    #[test]
+    fn the_time_window_is_on_the_last_chat() {
+        let between = SessionQuery {
+            updated_after: 200,
+            updated_before: 500,
+            ..Default::default()
+        };
+        assert_eq!(ids(filter(&chats(), &between)), ["no-times"]);
+        let long_ago = SessionQuery {
+            updated_before: 200,
+            ..Default::default()
+        };
+        assert_eq!(ids(filter(&chats(), &long_ago)), ["touched"]);
     }
 
     #[test]

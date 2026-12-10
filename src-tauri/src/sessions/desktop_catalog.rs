@@ -76,6 +76,7 @@ fn session(agent: Agent, id: String, title: String, at: u64, cwd: &str, path: &P
         copies: Vec::new(),
         imported_from: None,
         imported_by: Vec::new(),
+        last_chat_at: 0,
         native_id: id,
     }
 }

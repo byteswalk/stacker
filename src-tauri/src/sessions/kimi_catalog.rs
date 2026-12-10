@@ -214,6 +214,7 @@ fn session_from(session_dir: &Path, index_cwd: Option<&str>) -> Option<Session> 
         copies: Vec::new(),
         imported_from: None,
         imported_by: Vec::new(),
+        last_chat_at: 0,
         native_id: id,
     })
 }

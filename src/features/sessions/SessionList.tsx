@@ -6,7 +6,7 @@ import { aiError } from "../ai/AiSettings";
 import { AiSetupPrompt, needsAiSetup } from "../ai/AiAsk";
 import { Select } from "../../Select";
 import { formatSpaceBytes as bytes } from "../space-analysis/components/SpaceOverview";
-import { AGENT_LABEL, CLIENT_LABEL, STATUS_LABEL, formatAge } from "./sessionsView";
+import { ACTIVITY_FILTER_LABEL, ACTIVITY_LABEL, AGENT_LABEL, CLIENT_LABEL, STATUS_LABEL, activityOf, activityPicked, activityWindow, formatAge, lastChat, type Activity } from "./sessionsView";
 import { PAGE_SIZE, type AgentName, type ClientTag, type ProjectRow, type Session, type SessionPage, type SessionQuery } from "./types";
 import { useDragPick, setInArray } from "../../dragPick";
 
@@ -58,7 +58,7 @@ export function SessionList({ page, query, projects, loading, selected, onSelect
       });
       onFilter({
         agent: filter.agent, project: filter.project, search: filter.search,
-        updatedAfter: filter.days ? now - filter.days * 86400 : 0, favoritesOnly: filter.favoritesOnly,
+        updatedAfter: filter.days ? now - filter.days * 86400 : 0, updatedBefore: 0, favoritesOnly: filter.favoritesOnly,
       });
     } catch (e) { if (needsAiSetup(e)) setAiSetup(e); else toast(t(aiError(e)), "err"); }
     finally { setFinding(false); }
@@ -80,6 +80,7 @@ export function SessionList({ page, query, projects, loading, selected, onSelect
     project: !agent || !query.project || projects.some((p) => p.project.key === query.project && p.agents.includes(agent as AgentName)) ? query.project : "",
     client: clientsFor(agent).includes(query.client as ClientTag) ? query.client : "",
   });
+  const picked = activityPicked(query, now);
   const pick = useDragPick(page.items.map((s) => [s.id]), (id) => selected.includes(id), (ids, on) => onSelect(setInArray(selected, ids, on)));
   const togglePage = () => onSelect(allPage
     ? selected.filter((id) => !page.items.some((s) => s.id === id))
@@ -100,8 +101,12 @@ export function SessionList({ page, query, projects, loading, selected, onSelect
       <Select value={query.project} onChange={(project) => onFilter({ project })} options={[{ value: "", label: t("全部项目") }, ...agentProjects.map((p) => ({ value: p.project.key, label: p.project.name, title: p.project.path }))]} />
       <Select value={query.status} onChange={(status) => onFilter({ status })} options={[{ value: "", label: t("全部状态") }, ...(["active", "archived", "orphaned", "discarded"] as const).map((value) => ({ value, label: t(STATUS_LABEL[value]) }))]} />
       <Select value={query.client} onChange={(client) => onFilter({ client })} options={[{ value: "", label: t("全部来源") }, ...clients.map((value) => ({ value, label: t(CLIENT_LABEL[value]) }))]} />
-      <Select value={query.updatedAfter ? String(Math.round((now - query.updatedAfter) / 86400)) : ""} onChange={(days) => onFilter({ updatedAfter: days ? now - Number(days) * 86400 : 0 })} options={[{ value: "", label: t("全部时间") }, ...[7, 30, 90].map((days) => ({ value: String(days), label: `${t("最近")} ${days} ${t("天")}` }))]} />
-      <Select value={query.sort} onChange={(sort) => onFilter({ sort: sort as SessionQuery["sort"] })} options={[{ value: "", label: t("最近活动优先") }, { value: "bytes", label: t("占用最大优先") }]} />
+      <Select value={picked} onChange={(value) => onFilter(activityWindow(value as Activity | "", now))} options={[
+        { value: "", label: t("全部时间") },
+        ...(["live", "recent", "cool", "idle"] as const).map((value) => ({ value, label: t(ACTIVITY_FILTER_LABEL[value]) })),
+        ...(picked === "custom" ? [{ value: "custom", label: `${t("最近")} ${Math.round((now - query.updatedAfter) / 86400)} ${t("天")}` }] : []),
+      ]} />
+      <Select value={query.sort} onChange={(sort) => onFilter({ sort: sort as SessionQuery["sort"] })} options={[{ value: "", label: t("最近对话优先") }, { value: "idle", label: t("最久未聊优先") }, { value: "bytes", label: t("占用最大优先") }]} />
       <label className="session-check"><input type="checkbox" checked={query.favoritesOnly} onChange={(e) => onFilter({ favoritesOnly: e.target.checked })} />{t("仅收藏")}</label>
       <label className="session-check"><input type="checkbox" checked={query.includeAutomation} onChange={(e) => onFilter({ includeAutomation: e.target.checked })} />{t("包含自动化运行")}</label>
     </div>
@@ -132,7 +137,13 @@ export function SessionList({ page, query, projects, loading, selected, onSelect
               {!!s.children.length && <button className="session-tag link" aria-expanded={expanded === s.id} onClick={() => setExpanded(expanded === s.id ? null : s.id)}>{t("子任务")} {s.children.length}</button>}
             </span>
             <span className={`session-status ${s.status}`}>{t(STATUS_LABEL[s.status])}{s.parentMissing && <small>{t("父会话已不存在")}</small>}</span>
-            <span className="session-time" title={new Date(s.updatedAt * 1000).toLocaleString(locale)}>{t(formatAge(s.updatedAt, now))}<small>{bytes(s.bytes)}</small></span>
+            {(() => {
+              const at = lastChat(s);
+              const activity = activityOf(at, now);
+              return <span className={`session-time activity-${activity}`} title={`${t(ACTIVITY_LABEL[activity])} · ${t("最后对话")} ${new Date(at * 1000).toLocaleString(locale)}`}>
+                <span><i className="activity-dot" aria-label={t(ACTIVITY_LABEL[activity])} />{t(formatAge(at, now))}</span><small>{bytes(s.bytes)}</small>
+              </span>;
+            })()}
           </div>
           {expanded === s.id && <div className="session-children">{s.children.map((c) => <div key={c.id}><i className="ti ti-corner-down-right" /><span title={c.title}>{c.title || c.id}</span><small>{bytes(c.bytes)}</small></div>)}</div>}
         </div>)}

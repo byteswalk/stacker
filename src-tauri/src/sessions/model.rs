@@ -129,6 +129,11 @@ pub struct Session {
     /// listed here so it is counted once, and it is never deleted with this session.
     #[serde(default)]
     pub imported_by: Vec<Agent>,
+    /// When the last message of the conversation was written, read from the transcript;
+    /// 0 when the transcript gives no times. `updated_at` also moves when an app only
+    /// rewrites a session's metadata, so this is what "last talked" means.
+    #[serde(default)]
+    pub last_chat_at: u64,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -146,8 +151,11 @@ pub struct SessionQuery {
     pub full_text: bool,
     pub include_automation: bool,
     pub favorites_only: bool,
+    /// Last chat at or after this time (seconds); 0 for no bound.
     pub updated_after: u64,
-    /// "" (most recent first) | "bytes" (largest first)
+    /// Last chat before this time (seconds); 0 for no bound.
+    pub updated_before: u64,
+    /// "" (most recent first) | "bytes" (largest first) | "idle" (longest without a chat first)
     pub sort: String,
     pub offset: usize,
 }

@@ -51,6 +51,13 @@
 .a .session-status.archived{color:var(--mut)}
 .a .session-time{display:flex;flex-direction:column;gap:4px;font-size:12px;text-align:right}
 .a .session-time small{font-size:11px;color:var(--mut)}
+.a .session-time>span{display:inline-flex;align-items:center;justify-content:flex-end;gap:6px}
+.a .activity-dot{width:7px;height:7px;border-radius:50%;flex:none;background:var(--mut)}
+.a .session-time.activity-live .activity-dot{background:var(--green)}
+.a .session-time.activity-recent .activity-dot{background:#58a6ff}
+.a .session-time.activity-cool .activity-dot{background:#e6b450;opacity:.7}
+.a .session-time.activity-idle{color:var(--mut)}
+.a .session-time.activity-idle .activity-dot{background:transparent;border:1px solid var(--mut)}
 
 .a .session-children{display:flex;flex-direction:column;padding:0 10px 10px 64px}
 .a .session-children>div{display:flex;align-items:center;gap:8px;font-size:12px;color:var(--mut);padding:4px 0}

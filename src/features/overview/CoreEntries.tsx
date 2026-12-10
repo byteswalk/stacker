@@ -8,7 +8,7 @@ import { UpdatePlanModal } from "../agents/UpdatePlanModal";
 import { loadCatalog, runVibeCheck, subscribeVibe, vibeSnapshot, type VibeSurface, type VibeTool } from "../agents/catalogStore";
 import { showSessionTab } from "../sessions/SessionCatalog";
 import { listSessions, scanFootprint } from "../sessions/api";
-import { AGENT_LABEL, formatAge } from "../sessions/sessionsView";
+import { AGENT_LABEL, formatAge, lastChat } from "../sessions/sessionsView";
 import { EMPTY_QUERY, type AgentCount, type AgentName, type FootprintReport } from "../sessions/types";
 import { vaultApi, type EntryView, type VaultStatus } from "../vault/api";
 import { CoreArt } from "./coreArt";
@@ -215,11 +215,11 @@ function AgentsEntry({ onOpen }: { onOpen: (page: Page) => void }) {
 }
 
 /** What the home page keeps of the session list: the counts and the three most recent. */
-export function recentSessions(page: { total: number; agents: AgentCount[]; items: { id: string; agent: AgentName; title: string; updatedAt: number }[] }, count = 3): RecentSessions {
+export function recentSessions(page: { total: number; agents: AgentCount[]; items: { id: string; agent: AgentName; title: string; updatedAt: number; lastChatAt?: number }[] }, count = 3): RecentSessions {
   return {
     total: page.total,
     agents: [...page.agents].filter((agent) => agent.sessions > 0).sort((a, b) => b.sessions - a.sessions),
-    items: page.items.slice(0, count).map(({ id, agent, title, updatedAt }) => ({ id, agent, title, updatedAt })),
+    items: page.items.slice(0, count).map((item) => ({ id: item.id, agent: item.agent, title: item.title, updatedAt: lastChat(item) })),
   };
 }
 

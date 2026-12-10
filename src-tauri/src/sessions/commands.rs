@@ -77,11 +77,7 @@ pub async fn sessions_list(query: SessionQuery) -> Result<SessionPage, String> {
                 .filter(|s| !already.contains(&s.id) && transcript::session_contains(s, &needle))
                 .collect();
             filtered.extend(extra);
-            if query.sort == "bytes" {
-                filtered.sort_by_key(|s| std::cmp::Reverse(s.bytes));
-            } else {
-                filtered.sort_by_key(|s| std::cmp::Reverse(s.updated_at));
-            }
+            catalog::sort(&mut filtered, &query.sort);
         }
         let agents = catalog::agent_counts(&sessions, &query);
         Ok(catalog::page(filtered, query.offset, warnings, agents))

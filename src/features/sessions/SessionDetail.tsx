@@ -3,7 +3,7 @@ import { useI18n } from "../../i18n";
 import { Modal, useBusyRead } from "../../ui";
 import { formatSpaceBytes as bytes } from "../space-analysis/components/SpaceOverview";
 import { openSession, readSession } from "./api";
-import { AGENT_LABEL, CLIENT_LABEL, STATUS_LABEL } from "./sessionsView";
+import { AGENT_LABEL, CLIENT_LABEL, STATUS_LABEL, lastChat } from "./sessionsView";
 import { errorMessage, type Session, type SessionDetail as Detail } from "./types";
 
 const DETAIL_PAGE = 200;
@@ -34,7 +34,7 @@ export function SessionDetail({ session, onClose, onSummarize }: { session: Sess
       <span>{AGENT_LABEL[session.agent]} · {t(CLIENT_LABEL[session.client])}</span>
       <span>{t(STATUS_LABEL[session.status])}</span>
       <span>{bytes(session.bytes)}</span>
-      <span>{new Date(session.updatedAt * 1000).toLocaleString(locale)}</span>
+      <span title={t("最后对话")}>{new Date(lastChat(session) * 1000).toLocaleString(locale)}</span>
       <code title={session.project.path}>{session.project.path}</code>
     </div>
     <div className="session-summary">
