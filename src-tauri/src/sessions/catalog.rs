@@ -596,7 +596,10 @@ mod tests {
             sort: "idle".into(),
             ..Default::default()
         };
-        assert_eq!(ids(filter(&chats(), &idle)), ["touched", "no-times", "recent"]);
+        assert_eq!(
+            ids(filter(&chats(), &idle)),
+            ["touched", "no-times", "recent"]
+        );
     }
 
     #[test]

@@ -154,6 +154,11 @@ pub fn default_roots(roots: &Roots) -> Vec<Root> {
             Some("Claude-3p"),
         ),
     ];
+    list.extend(
+        crate::sessions::roots::claude_data_profiles(&roaming, &local)
+            .into_iter()
+            .map(|p| root(&claude, RootKind::ClaudeApp, p, Some("Claude-Data"))),
+    );
     list.extend(catalog_roots(roots));
     list.extend(
         packages("openai.codex_")

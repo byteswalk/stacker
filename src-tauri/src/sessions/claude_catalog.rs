@@ -135,7 +135,10 @@ fn non_empty(v: &Value, key: &str) -> Option<String> {
 /// The time of a user or assistant message; other records (titles, summaries, snapshots)
 /// are written without anyone talking.
 fn message_time(v: &Value) -> Option<u64> {
-    if !matches!(v.get("type").and_then(Value::as_str), Some("user" | "assistant")) {
+    if !matches!(
+        v.get("type").and_then(Value::as_str),
+        Some("user" | "assistant")
+    ) {
         return None;
     }
     let at = chrono::DateTime::parse_from_rfc3339(v.get("timestamp")?.as_str()?).ok()?;
