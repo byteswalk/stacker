@@ -155,37 +155,49 @@ pub fn save_completed(
         entries,
     };
     write_atomic(&snapshot_path(&id)?, &snapshot)?;
-    prune_group(
-        &fingerprint,
+    prune(
+        &root_dir(),
         settings.snapshot_retention_days,
         settings.snapshot_max_per_target,
     )?;
     Ok(Some(metadata))
 }
 
-fn prune_group(fingerprint: &str, retention_days: u16, max_count: u16) -> Result<(), String> {
-    let directory = root_dir().join(fingerprint);
-    if !directory.exists() {
+/// Applies retention to every target group, not just the one just saved: a group whose
+/// targets are never scanned again would otherwise keep its snapshots forever.
+fn prune(root: &Path, retention_days: u16, max_count: u16) -> Result<(), String> {
+    if !root.exists() {
         return Ok(());
     }
     let cutoff = Utc::now() - Duration::days(i64::from(retention_days));
-    let mut snapshots = std::fs::read_dir(&directory)
+    for group in std::fs::read_dir(root)
         .map_err(|error| error.to_string())?
         .filter_map(Result::ok)
-        .filter_map(|entry| {
-            read_snapshot(&entry.path())
-                .ok()
-                .map(|snapshot| (entry.path(), snapshot.metadata.created_at))
-        })
-        .collect::<Vec<_>>();
-    snapshots.sort_by(|left, right| right.1.cmp(&left.1));
-    for (index, (path, created)) in snapshots.into_iter().enumerate() {
-        let expired = DateTime::parse_from_rfc3339(&created)
-            .map(|value| value.with_timezone(&Utc) < cutoff)
-            .unwrap_or(true);
-        if expired || index >= usize::from(max_count) {
-            let _ = std::fs::remove_file(path);
+        .map(|entry| entry.path())
+        .filter(|path| path.is_dir())
+    {
+        let Ok(entries) = std::fs::read_dir(&group) else {
+            continue;
+        };
+        let mut snapshots = entries
+            .filter_map(Result::ok)
+            .filter_map(|entry| {
+                read_snapshot(&entry.path())
+                    .ok()
+                    .map(|snapshot| (entry.path(), snapshot.metadata.created_at))
+            })
+            .collect::<Vec<_>>();
+        snapshots.sort_by(|left, right| right.1.cmp(&left.1));
+        for (index, (path, created)) in snapshots.into_iter().enumerate() {
+            let expired = DateTime::parse_from_rfc3339(&created)
+                .map(|value| value.with_timezone(&Utc) < cutoff)
+                .unwrap_or(true);
+            if expired || index >= usize::from(max_count) {
+                let _ = std::fs::remove_file(path);
+            }
         }
+        // Only succeeds when nothing is left, so groups that still hold files stay put.
+        let _ = std::fs::remove_dir(&group);
     }
     Ok(())
 }
@@ -313,6 +325,52 @@ mod tests {
             target_fingerprint(&["D:\\b".into(), "C:\\a".into()]),
             target_fingerprint(&["c:/a/".into(), "d:/b".into()])
         );
+    }
+    fn write_snapshot(root: &Path, fingerprint: &str, created: DateTime<Utc>) -> PathBuf {
+        let file = format!("{}.json", created.format("%Y%m%dT%H%M%S%3fZ"));
+        let path = root.join(fingerprint).join(&file);
+        let snapshot = StoredSnapshot {
+            schema_version: SNAPSHOT_SCHEMA_VERSION,
+            rule_version: SNAPSHOT_RULE_VERSION,
+            metadata: SnapshotMetadata {
+                id: format!("{fingerprint}/{file}"),
+                target_fingerprint: fingerprint.into(),
+                created_at: created.to_rfc3339(),
+                targets: vec![],
+                allocated_bytes: 0,
+                directory_count: 0,
+            },
+            entries: vec![],
+        };
+        write_atomic(&path, &snapshot).unwrap();
+        path
+    }
+    #[test]
+    fn pruning_expires_old_snapshots_in_every_target_group() {
+        let root = tempfile::tempdir().unwrap();
+        let now = Utc::now();
+        let saved = write_snapshot(root.path(), "aaaaaaaaaaaaaaaa", now);
+        let other_fresh = write_snapshot(root.path(), "bbbbbbbbbbbbbbbb", now - Duration::days(1));
+        let other_old = write_snapshot(root.path(), "bbbbbbbbbbbbbbbb", now - Duration::days(40));
+        let lone_old = write_snapshot(root.path(), "cccccccccccccccc", now - Duration::days(40));
+        prune(root.path(), 30, 20).unwrap();
+        assert!(saved.exists());
+        assert!(other_fresh.exists());
+        assert!(!other_old.exists());
+        assert!(!lone_old.exists());
+        assert!(!root.path().join("cccccccccccccccc").exists());
+    }
+    #[test]
+    fn pruning_keeps_only_the_newest_per_group() {
+        let root = tempfile::tempdir().unwrap();
+        let now = Utc::now();
+        let newest = write_snapshot(root.path(), "aaaaaaaaaaaaaaaa", now);
+        let older = write_snapshot(root.path(), "aaaaaaaaaaaaaaaa", now - Duration::hours(1));
+        let other = write_snapshot(root.path(), "bbbbbbbbbbbbbbbb", now - Duration::hours(2));
+        prune(root.path(), 30, 1).unwrap();
+        assert!(newest.exists());
+        assert!(!older.exists());
+        assert!(other.exists());
     }
     /// Windows paths and tools only.
     #[cfg(windows)]
